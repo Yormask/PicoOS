@@ -87,7 +87,6 @@ void bt_done(void);                     // the command is finished
 extern const struct lfs_config hal_disk;
 uint64_t hal_now_us(void);
 int hal_getchar(uint32_t us);
-uint32_t hal_random(void);
 void hal_write(const char *s, int len);
 bool hal_connected(void);
 void hal_background(void);

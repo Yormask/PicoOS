@@ -50,17 +50,19 @@ by itself from then on. To start the web page at power-on too, add `web on` to
 
     bt on
 
-It shows a 6-digit code. Then open a Bluetooth terminal app and connect to
-`picoos`: for example "Serial Bluetooth Terminal" on Android (under Bluetooth LE),
-or "Bluefruit Connect" on an iPhone (UART). When the phone asks for a code, type the
-one from the USB terminal within 30 seconds. You only do this once per phone.
+Then open a Bluetooth terminal app and connect to `picoos`: for example "Serial
+Bluetooth Terminal" on Android (under Bluetooth LE), or "Bluefruit Connect" on an
+iPhone (UART). The first time, the phone and the USB terminal show the same 6-digit
+number. Accept it on the phone and type `bt yes` on the USB terminal, within 30
+seconds.
 
 - The phone's own Bluetooth settings may not list `picoos`. Use the app.
-- If pairing fails, the USB terminal says why and shows a new code.
-- `bt` shows the status and the current code.
+- Only one device can be connected at a time, and others can't see `picoos` until
+  it leaves. `bt` shows if something is connected.
+- If pairing fails, the USB terminal says why.
 - Now you can type commands on the phone. `stop` stops a running one.
-- A paired phone can do almost everything the command line can. `bt forget`
-  removes all phones.
+- A paired device can do almost everything the command line can. `bt forget`
+  removes all of them. Never type `bt yes` for a number you don't recognise.
 - `bt on` in `/boot.sh` starts it at power-on. Pair the phone once over USB first.
 
 ## Run something at power-on

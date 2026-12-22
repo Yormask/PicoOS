@@ -2,7 +2,6 @@
 // With PICOOS_DISK=file set, the disk is loaded from and saved to that file.
 // PICOOS_CUT=n pulls the plug: the program dies halfway through the n-th disk write.
 #include <poll.h>
-#include <sys/random.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -85,10 +84,6 @@ bool hal_connected(void) {
     return !closed;
 }
 bool hal_radio(void) { return true; }
-uint32_t hal_random(void) {
-    uint32_t r;
-    return getrandom(&r, sizeof r, 0) == sizeof r ? r : 0;
-}
 #if WIRELESS
 void hal_background(void) { radio_poll(); wifi_background(); }
 #else

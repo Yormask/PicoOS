@@ -213,6 +213,6 @@ static void cmd_wifi(int argc, char **argv) {
 static const command_t RADIO_CMDS[] = {
     {"wifi", 0, 0, NO_JOB, cmd_wifi, "wifi [scan|join NAME|on|off|forget]", "Wi-Fi, alone it shows the status"},
     {"web",  0, 0, NO_JOB, cmd_web,  "web on|off",           "web page that controls the LED"},
-    {"bt",   0, 0, NO_JOB, cmd_bt,   "bt on|off|forget",     "type commands from a phone over Bluetooth"},
+    {"bt",   0, 0, NO_JOB, cmd_bt,   "bt on|off|yes|no|forget", "type commands from a phone over Bluetooth"},
 };
 const group_t RADIO_GROUP = GROUP("WIRELESS", RADIO_CMDS);

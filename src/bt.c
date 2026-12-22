@@ -1,4 +1,4 @@
-// bt: type commands from a phone, with any app that has a "UART" or "terminal" screen.
+// bt: type commands from a phone or PC, with any app that has a "UART" or "terminal" screen.
 #include <stdio.h>
 #include <string.h>
 #include "btstack.h"
@@ -20,7 +20,8 @@ static bool ready, working;
 static hci_con_handle_t phone = HCI_CON_HANDLE_INVALID;
 static bool subscribed, greet, busy, stop;
 static bool wants_key;          // the phone tries to use an earlier pairing
-static unsigned long code;      // for the next pairing
+static bool asking;             // waiting for "bt yes": do both sides show the same number?
+static bool no_screen;          // the last device had no way to show or type a number
 static btstack_packet_callback_registration_t hci_events, sm_events;
 static btstack_timer_source_t patience;
 
@@ -30,27 +31,23 @@ static uint64_t in_time;
 
 static bool connected(void) { return phone != HCI_CON_HANDLE_INVALID; }
 
-// Was this phone paired with the code from our screen?
+// Was this device paired with a person checking the number?
 static bool trusted(void) {
     return connected() && gap_authenticated(phone) && gap_encryption_key_size(phone) == 16;
 }
 
-// Every code works for one attempt only, otherwise it could be guessed bit by bit.
-static void new_code(void) {
-    code = hal_random() % 1000000;
-    sm_use_fixed_passkey_in_display_role(code);
-}
-
 static const char *why(uint8_t status, uint8_t reason) {
+    if (no_screen) return "that device can't show or type a number";
     if (status == ERROR_CODE_CONNECTION_TIMEOUT) return "it took longer than 30 seconds";
-    if (status == ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION) return "the phone hung up or cancelled";
+    if (status == ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION) return "the other side hung up or cancelled";
     switch (reason) {
         case SM_REASON_CONFIRM_VALUE_FAILED: return "the code was not right";
-        case SM_REASON_PASSKEY_ENTRY_FAILED: return "it was cancelled on the phone";
+        case SM_REASON_PASSKEY_ENTRY_FAILED: return "it was cancelled";
+        case SM_REASON_NUMERIC_COMPARISON_FAILED: return "one side said the numbers are different";
         case SM_REASON_AUTHENTHICATION_REQUIREMENTS:
-        case SM_REASON_PAIRING_NOT_SUPPORTED: return "the phone can't pair with a code (it needs Bluetooth 4.2)";
-        case SM_REASON_REPEATED_ATTEMPTS: return "the phone wants to wait a bit after too many tries";
-        default: return "the phone and the Pico did not agree";
+        case SM_REASON_PAIRING_NOT_SUPPORTED: return "the other side is too old (it needs Bluetooth 4.2)";
+        case SM_REASON_REPEATED_ATTEMPTS: return "too many tries, wait a minute";
+        default: return "the two sides did not agree";
     }
 }
 
@@ -90,19 +87,19 @@ static void on_event(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t s
             break;
         case ATT_EVENT_CONNECTED:
             phone = att_event_connected_get_handle(packet);
-            subscribed = greet = stop = wants_key = false;
+            subscribed = greet = stop = wants_key = asking = no_screen = false;
             in_len = out_len = 0;
             be_patient();
             // No pairing request from us: we refuse the first access, and then phones start
             // pairing by themselves. iPhones don't like it the other way round.
             break;
         case ATT_EVENT_DISCONNECTED:
-            if (trusted() || subscribed) notice("Bluetooth: the phone disconnected\n");
+            if (trusted() || subscribed) notice("Bluetooth: disconnected\n");
             if (wants_key)
-                notice("Bluetooth: this phone remembers an old pairing. Remove 'picoos' in its\n"
-                       "Bluetooth settings, then connect again with code %06lu\n", code);
+                notice("Bluetooth: that device remembers an old pairing. Remove 'picoos' in its\n"
+                       "Bluetooth settings, then connect again.\n");
             phone = HCI_CON_HANDLE_INVALID;
-            wants_key = false;
+            wants_key = asking = false;
             subscribed = greet = false;
             in_len = out_len = 0;
             btstack_run_loop_remove_timer(&patience);
@@ -117,21 +114,30 @@ static void on_event(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t s
         case ATT_EVENT_CAN_SEND_NOW:
             send_some();
             break;
-        case SM_EVENT_JUST_WORKS_REQUEST:   // pairing without a code: no
+        case SM_EVENT_JUST_WORKS_REQUEST:   // pairing without any check: no
+            no_screen = true;
             sm_bonding_decline(sm_event_just_works_request_get_handle(packet));
             break;
         case SM_EVENT_PASSKEY_DISPLAY_NUMBER:
             be_patient();
-            notice("Bluetooth: type %06lu on the phone, within 30 seconds\n",
+            notice("Bluetooth: type %06lu on the other side, within 30 seconds\n",
                    (unsigned long)sm_event_passkey_display_number_get_passkey(packet));
-            new_code();
+            break;
+        case SM_EVENT_NUMERIC_COMPARISON_REQUEST:
+            // Always wait for a person: otherwise any device nearby could pair itself.
+            be_patient();
+            asking = true;
+            notice("Bluetooth: does the other side show %06lu? Then accept it there, and type\n"
+                   "bt yes   here, within 30 seconds\n",
+                   (unsigned long)sm_event_numeric_comparison_request_get_passkey(packet));
             break;
         case SM_EVENT_PAIRING_COMPLETE:
+            asking = false;
             if (sm_event_pairing_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
-                notice("Bluetooth: phone paired\n");
+                notice("Bluetooth: paired\n");
             } else {
                 uint8_t status = sm_event_pairing_complete_get_status(packet), reason = sm_event_pairing_complete_get_reason(packet);
-                notice("Bluetooth: pairing failed, %s (%u/%u).\nTry again with code %06lu\n", why(status, reason), status, reason, code);
+                notice("Bluetooth: pairing failed, %s (%u/%u)\n", why(status, reason), status, reason);
                 gap_disconnect(sm_event_pairing_complete_get_handle(packet));
             }
             break;
@@ -233,10 +239,9 @@ static void setup(void) {
     ready = true;
     l2cap_init();
     sm_init();
-    sm_set_io_capabilities(IO_CAPABILITY_DISPLAY_ONLY);
+    sm_set_io_capabilities(IO_CAPABILITY_DISPLAY_YES_NO);
     sm_set_authentication_requirements(SM_AUTHREQ_SECURE_CONNECTION | SM_AUTHREQ_MITM_PROTECTION | SM_AUTHREQ_BONDING);
     sm_set_secure_connections_only_mode(true);
-    new_code();
     att_server_init(profile_data, on_read, on_write);
     hci_events.callback = sm_events.callback = on_event;
     hci_add_event_handler(&hci_events);
@@ -267,24 +272,31 @@ void cmd_bt(int argc, char **argv) {
     if (!hal_radio()) return;
     setup();
     if (!*what) {
-        out("%s, %d paired phone(s)\n", !working ? "off. 'bt on' starts it" : trusted() ? "on, a phone is connected"
-            : connected() ? "on, a phone is connected but not paired" : "on, waiting for a phone", paired_phones(false));
-        if (working && at_keyboard()) out("code for a new phone: %06lu\n", code);
+        out("%s, %d paired device(s)\n", !working ? "off. 'bt on' starts it" : trusted() ? "on, a paired device is connected"
+            : connected() ? "on, a device is connected but not paired. Until it leaves, others can't see picoos"
+            : "on, waiting for a phone or PC", paired_phones(false));
     } else if (!strcmp(what, "on")) {
         if (!working) hci_power_control(HCI_POWER_ON);
         uint64_t end = hal_now_us() + 8000000;
         while (!working && hal_now_us() < end && pause_ms(20)) {}
         if (working) say("Bluetooth is on. In a Bluetooth terminal app, connect to 'picoos'.\n"
-                         "When the phone asks for a code, type %06lu\n", code);
+                         "The first time, both sides show a number. If they match, accept it there\n"
+                         "and type 'bt yes' here.\n");
         else { hci_power_control(HCI_POWER_OFF); err("Bluetooth did not start\n"); }
+    } else if (!strcmp(what, "yes") || !strcmp(what, "no")) {
+        if (!at_keyboard()) { err("Only over USB\n"); return; }
+        if (!asking || !connected()) { err("Nobody is trying to pair right now\n"); return; }
+        asking = false;
+        if (*what == 'y') sm_numeric_comparison_confirm(phone);
+        else sm_bonding_decline(phone);
     } else if (!strcmp(what, "off")) {
         say("Bluetooth is off\n");
         hci_power_control(HCI_POWER_OFF);
     } else if (!strcmp(what, "forget")) {
         int n = paired_phones(true);
-        say("Forgot %d phone(s). Remove 'picoos' in the phone's Bluetooth settings too.\n", n);
+        say("Forgot %d device(s). Remove 'picoos' in their Bluetooth settings too.\n", n);
         if (connected()) gap_disconnect(phone);
     } else {
-        err("usage: bt on|off|forget\n");
+        err("usage: bt on|off|yes|no|forget\n");
     }
 }

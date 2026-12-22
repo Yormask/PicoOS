@@ -107,7 +107,9 @@ class Phone:
         class Delegate(PairingDelegate):
             async def get_number(self): return await phone.code()
             async def confirm(self, auto=False): return True
-        self.io = PairingDelegate.KEYBOARD_INPUT_ONLY
+            async def compare_numbers(self, number, digits): phone.number = number; return await phone.compare()
+        async def yes(): return True
+        self.io = PairingDelegate.DISPLAY_OUTPUT_AND_KEYBOARD_INPUT; self.number = None; self.compare = yes
         self.device.pairing_config_factory = lambda c: PairingConfig(sc=self.sc, mitm=self.mitm, bonding=True, delegate=Delegate(self.io))
         self.sc = self.mitm = True; self.connection = None
     async def connect(self):
@@ -138,42 +140,62 @@ async def bluetooth(port, link):
     async def reader():
         while alive: await asyncio.to_thread(t.pump, .03); await asyncio.sleep(.01)
     async def usb(s, wait=.5): t.p.send(s); await asyncio.sleep(wait)
-    def code_on_screen(): return [int(x) for x in re.findall(r"type (\d{6}) on the phone, within", t.raw.decode())]
-    seen = 0
-    async def right():
-        nonlocal seen
-        for _ in range(100):
-            if len(code_on_screen()) > seen: seen = len(code_on_screen()); return code_on_screen()[-1]
-            await asyncio.sleep(.05)
+    def codes(): return [int(x) for x in re.findall(r"type (\d{6}) on the other side", t.raw.decode())]
+    def numbers(): return [int(x) for x in re.findall(r"show (\d{6})\?", t.raw.decode())]
+    async def new(what):
+        n = len(what())
+        for _ in range(200):
+            if len(what()) > n: return what()[-1]
+            await asyncio.sleep(.03)
+    async def right(): return codes()[-1] if codes() else await new(codes)
     async def wrong(): return (await right() + 1) % 1000000
+    async def pair(p, reply="yes", wait=0):
+        """Pairs by comparing numbers. Returns None if it worked."""
+        shown = asyncio.create_task(new(numbers)); job = asyncio.create_task(p.connection.pair())
+        n = await shown
+        if n is None: job.cancel(); return "no number"
+        check("same number on both sides", p.number, n); await asyncio.sleep(wait)
+        if reply: await usb(f"bt {reply}\r", .3)
+        try: await asyncio.wait_for(job, 8 if reply else 3); return None
+        except Exception as e: return repr(e)
+    async def refused(p, name):
+        try: await asyncio.wait_for(p.connection.pair(), 6); check(name, "paired", "refused")
+        except Exception: await asyncio.sleep(.3)
     reading = asyncio.create_task(reader())
     await usb("bt\r"); check("bt off", t.text(), lambda s: "off. 'bt on' starts it, 0 paired" in s)
     await usb("bt on\r", 2.5); check("bt on", t.text(), lambda s: "Bluetooth is on" in s)
+    await usb("bt yes\r"); check("nothing to confirm", t.text(), lambda s: "Nobody is trying to pair" in s)
 
     # A stranger, who does not pair
     a = Phone(link, "stranger", right, "F0:F1:F2:F3:F4:01"); await a.connect()
     for what in (lambda: a.rx.write_value(b"echo hacked > h.txt\n", with_response=True), lambda: a.tx.subscribe(lambda v: None)):
         try: await asyncio.wait_for(what(), 5); check("stranger refused", "allowed", "refused")
-        except (ProtocolError, asyncio.TimeoutError, Exception) as e: check("stranger refused", str(e), lambda s: "AUTHENT" in s.upper() or "ENCRYPT" in s.upper())
+        except Exception as e: check("stranger refused", str(e), lambda s: "AUTHENT" in s.upper() or "ENCRYPT" in s.upper())
     await a.rx.write_value(b"echo hacked > h.txt\n", with_response=False); await asyncio.sleep(.6)
-    await usb("ls\r"); check("stranger did nothing", t.text(), lambda s: "h.txt" not in s); await a.bye()
+    await usb("ls\r"); check("stranger did nothing", t.text(), lambda s: "h.txt" not in s)
+    await usb("bt\r"); check("stranger shown", t.text(), lambda s: "connected but not paired" in s)
 
-    # Pairing without a code, and with a wrong one
-    b = Phone(link, "no code", right, "F0:F1:F2:F3:F4:02"); b.io = PairingDelegate.NO_OUTPUT_NO_INPUT; b.mitm = False; await b.connect()
-    try: await asyncio.wait_for(b.connection.pair(), 6); check("no code", "paired", "refused")
-    except Exception: pass
-    await b.bye()
-    c = Phone(link, "wrong code", wrong, "F0:F1:F2:F3:F4:03"); await c.connect()
-    try: await asyncio.wait_for(c.connection.pair(), 6); check("wrong code", "paired", "refused")
-    except Exception: pass
-    await asyncio.sleep(.3); check("pairing failed shown", t.text(), lambda s: "pairing failed, the code was not right (5/4)" in s)
-    check("a code works once", re.findall(r"again with code (\d{6})", t.raw.decode())[-1] != "%06d" % code_on_screen()[-1], True); await c.bye()
-    await usb("bt\r"); check("still no phones", t.text(), lambda s: "0 paired phone(s)\n" in s.split("$ bt\n")[-1])
+    # The stranger accepts the number, but nobody types 'bt yes', or the answer is no
+    check("not without us", await pair(a, None), lambda r: r is not None); await a.bye(); await a.connect()
+    check("we say no", await pair(a, "no"), lambda r: r is not None); check("no explained", t.text(), lambda s: "numbers are different (5/12)" in s); await a.bye()
+    async def no(): return False
+    a.compare = no; await a.connect(); check("they say no", await pair(a), lambda r: r is not None); await a.bye()
 
-    # The owner
+    # A device without screen and keys, and a wrong code on one with only keys
+    b = Phone(link, "no screen", right, "F0:F1:F2:F3:F4:02"); b.io = PairingDelegate.NO_OUTPUT_NO_INPUT; b.mitm = False; await b.connect(); await refused(b, "no screen"); await b.bye()
+    check("no screen explained", t.text(), lambda s: "can't show or type a number (5/8)" in s)
+    c = Phone(link, "keys only", wrong, "F0:F1:F2:F3:F4:03"); c.io = PairingDelegate.KEYBOARD_INPUT_ONLY; await c.connect(); await refused(c, "wrong code"); await c.bye()
+    check("wrong code explained", t.text(), lambda s: "the code was not right (5/4)" in s)
+    await usb("bt\r"); check("still nobody", t.text(), lambda s: "0 paired device(s)\n" in s.split("$ bt\n")[-1])
+
+    # A PC, which can only compare numbers. This is what failed in 1.1.1
+    p = Phone(link, "pc", right, "F0:F1:F2:F3:F4:06"); p.io = PairingDelegate.DISPLAY_OUTPUT_AND_YES_NO_INPUT; await p.connect()
+    check("pc pairs", await pair(p), None); await p.listen(); check("pc command", await p.say("echo pc\n"), "pc\r\n/$ "); check("no 'bt yes' from there", await p.say("bt yes\n"), lambda s: "Only over USB" in s); await p.bye(); await usb("bt forget\r")
+
+    # The owner, who takes a while
     d = Phone(link, "owner", right, "F0:F1:F2:F3:F4:04"); await d.connect()
-    t.p.send("echo half"); await asyncio.wait_for(d.connection.pair(), 10); await d.listen(); await usb("way\r")
-    check("paired", t.text(), lambda s: "phone paired" in s and "echo halfway\nhalfway" in s)
+    check("owner pairs", await pair(d, wait=6), None); await d.listen(); await usb("echo halfway\r")
+    check("paired", t.text(), lambda s: "Bluetooth: paired" in s and "echo halfway\nhalfway" in s)
     check("greeting", d.text, lambda s: s.startswith("picoos. Type help") and s.endswith("/$ "))
     check("echo", await d.say("echo hello\n"), "hello\r\n/$ "); check("no newline", await d.say("calc 6*7"), "42\r\n/$ "); check("crlf", await d.say("pwd\r\n"), "/\r\n/$ ")
     check("two commands", await d.say("echo a\necho b\n"), "a\r\n/$ b\r\n/$ "); check("help is complete", await d.say("help\n", 1), lambda s: "WIRELESS" in s and "clear the screen" in s and "SHELL" in s and s.count("\n") > 30)
@@ -184,15 +206,15 @@ async def bluetooth(port, link):
     await usb("sleep 1500 > s.txt\r", .2); check("during a USB command", await d.say("echo hi\n"), "hi\r\n/$ "); await usb("", 1.2); await usb("ls s.txt\r"); check("redirect kept apart", t.text(), lambda s: "      0  s.txt" in s)
     check("job from phone", await d.say("every 200 echo x >> j.txt\n"), lambda s: "job 1 started" in s); await asyncio.sleep(.7); check("job ran", await d.say("kill all; cat j.txt\n"), lambda s: s.count("x\r\n") >= 3)
     await d.rx.write_value(b"repeat 0 sleep 10\n", with_response=True); await asyncio.sleep(.3); await d.bye(); await usb("echo free\r"); check("phone gone, command stopped", t.text(), lambda s: "\nfree\n" in s and "disconnected" in s)
-    await usb("bt\r"); check("one phone", t.text(), lambda s: "waiting for a phone, 1 paired" in s)
+    await usb("bt\r"); check("one phone", t.text(), lambda s: "waiting for a phone or PC, 1 paired" in s)
 
     # Comes back without a code, also after a restart
-    codes = len(code_on_screen()); await d.connect(); await d.connection.encrypt(); await d.listen(); check("known phone", await d.say("echo again\n"), "again\r\n/$ ")
-    check("no new code", len(code_on_screen()), codes); await usb("bt off\r", .5); await usb("bt\r"); check("bt off", t.text(), lambda s: "off. 'bt on' starts it, 1 paired" in s)
+    asked = len(numbers()); await d.connect(); await d.connection.encrypt(); await d.listen(); check("known phone", await d.say("echo again\n"), "again\r\n/$ ")
+    check("not asked again", len(numbers()), asked); await usb("bt off\r", .5); await usb("bt\r"); check("bt off", t.text(), lambda s: "off. 'bt on' starts it, 1 paired" in s)
     await asyncio.sleep(.3); alive = False; await reading; check("exit", await asyncio.to_thread(t.close), 0)
     t = await asyncio.to_thread(Term, EXE, disk, env={"PICOOS_HCI": port}); alive = True; reading = asyncio.create_task(reader())
     await usb("bt on\r", 2.5); await d.connect(); await d.connection.encrypt(); await d.listen(); check("after restart", await d.say("echo still me\n"), "still me\r\n/$ ")
-    await usb("bt forget\r", .6); check("forget", t.text(), lambda s: "Forgot 1 phone" in s); await usb("bt\r"); check("none left", t.text(), lambda s: "0 paired" in s)
+    await usb("bt forget\r", .6); check("forget", t.text(), lambda s: "Forgot 1 device" in s); await usb("bt\r"); check("none left", t.text(), lambda s: "0 paired" in s)
 
     # The phone still remembers, the Pico does not
     await d.bye(); await d.connect()
@@ -200,21 +222,10 @@ async def bluetooth(port, link):
     except Exception: pass
     await d.bye(); await asyncio.sleep(.4); check("old pairing explained", t.text(), lambda s: "remembers an old pairing" in s)
 
-    # The code is on the screen beforehand, works once, and there is time to read it
-    ahead = lambda: re.findall(r"(?:asks for a code, type|new phone:|again with code) (\d{6})", t.raw.decode())[-1]
-    e = Phone(link, "slow", None, "F0:F1:F2:F3:F4:05")
-    async def cancel(): return None
-    e.code = cancel; await e.connect()
-    try: await asyncio.wait_for(e.connection.pair(), 6); check("cancel", "paired", "refused")
-    except Exception: pass
-    await asyncio.sleep(.4); check("cancel explained", t.text(), lambda s: "it was cancelled on the phone" in s or "hung up" in s); await e.bye()
-    async def beforehand(): await asyncio.sleep(4); return int(shown)
-    await usb("bt\r"); shown = ahead(); e.code = beforehand; await e.connect(); await asyncio.wait_for(e.connection.pair(), 30); await e.listen()
-    check("code known beforehand", await e.say("echo yes\n"), "yes\r\n/$ "); check("code hidden from phone", await e.say("bt\n"), lambda s: "code for" not in s); await e.bye()
-
     # The other way round: the phone has forgotten the Pico
-    seen = len(code_on_screen()); f = Phone(link, "slow, erased", right, "F0:F1:F2:F3:F4:05"); await f.connect(); await asyncio.wait_for(f.connection.pair(), 10); await f.listen()
-    check("paired again", await f.say("echo new\n"), "new\r\n/$ "); await usb("bt\r"); check("still one phone", t.text(), lambda s: "a phone is connected, 1 paired" in s)
+    e = Phone(link, "again", right, "F0:F1:F2:F3:F4:05"); await e.connect(); check("pairs", await pair(e), None); await e.bye()
+    f = Phone(link, "again, erased", right, "F0:F1:F2:F3:F4:05"); await f.connect(); check("pairs again", await pair(f), None); await f.listen()
+    check("works again", await f.say("echo new\n"), "new\r\n/$ "); await usb("bt\r"); check("still one device", t.text(), lambda s: "a paired device is connected, 1 paired" in s)
     alive = False; await reading; check("exit 2", await asyncio.to_thread(t.close), 0)
 
 async def main():
