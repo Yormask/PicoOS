@@ -487,6 +487,18 @@ static void cmd_led(int argc, char **argv) {
     }
 }
 
+void pins_status(void) {
+    int n = 0;
+    for (int i = 0; i < NPINS; i++) {
+        int gp = PINS[i].gp;
+        char mode[24];
+        if (state[gp].mode == MODE_IN) continue;
+        mode_text(gp, mode, sizeof mode);
+        out("%s GP%d %s", n++ ? "," : "pins      ", gp, mode);
+    }
+    out("%s\n", n ? "" : "pins       none in use as output");
+}
+
 float chip_temp(void) {
     adc_select_input(ADC_TEMPERATURE_CHANNEL_NUM);
     busy_wait_us(50);
@@ -505,7 +517,7 @@ static void cmd_info(int argc, char **argv) {
     char id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
     int used, total;
     pico_get_unique_board_id_string(id, sizeof id);
-    out("system  picoos 1.1.2\n");
+    out("system  picoos " VERSION "\n");
     out("board   %s\n", PICO_BOARD);
     out("chip    %s, %lu MHz\n", CHIP, (unsigned long)(clock_get_hz(clk_sys) / 1000000));
     out("memory  %d KB RAM, %d MB flash\n", RAM_KB, PICO_FLASH_SIZE_BYTES / (1024 * 1024));

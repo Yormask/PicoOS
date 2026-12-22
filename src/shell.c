@@ -596,6 +596,30 @@ static void cmd_uptime(int argc, char **argv) {
     out("up %luh %lum %lus\n", s / 3600, s / 60 % 60, s % 60);
 }
 
+static void cmd_status(int argc, char **argv) {
+    (void)argc; (void)argv;
+    unsigned long s = (unsigned long)(hal_now_us() / 1000000);
+    int used, total, blink, running = 0;
+    bool led;
+    for (int i = 0; i < MAX_JOBS; i++) running += jobs[i].used;
+    led_get(&led, &blink);
+    out("picoos     %s, up %luh %lum %lus\n", VERSION, s / 3600, s / 60 % 60, s % 60);
+    out("chip       %.1f C\n", (double)chip_temp());
+    out("LED        %s\n", blink ? "blinking" : led ? "on" : "off");
+    pins_status();
+    if (fs_usage(&used, &total)) out("disk       %d KB used, %d KB free\n", used, total - used);
+    else out("disk       not working\n");
+    if (running) out("jobs       %d running, 'jobs' lists them\n", running);
+    else out("jobs       none\n");
+#if WIRELESS
+    char text[120];
+    wifi_status(text, sizeof text);
+    out("Wi-Fi      %s\n", text);
+    out("web page   %s%s\n", web_is_on() ? "on" : "off", web_is_on() && !wifi_address() ? ", but Wi-Fi is not connected" : "");
+    out("Bluetooth  %s\n", bt_status());
+#endif
+}
+
 static void cmd_clear(int argc, char **argv) {
     (void)argc; (void)argv;
     out("\033[2J\033[H");
@@ -611,6 +635,7 @@ static const command_t SHELL_CMDS[] = {
     {"every",  2, 1, NO_JOB, cmd_every,  "every MS COMMAND", "keep running it in the background"},
     {"jobs",   0, 0, 0,      cmd_jobs,   "jobs",             "list background jobs"},
     {"kill",   1, 0, 0,      cmd_kill,   "kill N|all",       "stop a background job"},
+    {"status", 0, 0, 0,      cmd_status, "status",           "everything at a glance"},
     {"uptime", 0, 0, 0,      cmd_uptime, "uptime",           "time since power-on"},
     {"clear",  0, 0, 0,      cmd_clear,  "clear",            "clear the screen"},
 };

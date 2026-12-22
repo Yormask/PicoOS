@@ -210,6 +210,18 @@ static void cmd_wifi(int argc, char **argv) {
     }
 }
 
+void wifi_status(char *text, int size) {
+    int32_t rssi = 0;
+    if (state == CONNECTED) {
+        cyw43_wifi_get_rssi(&cyw43_state, &rssi);
+        snprintf(text, (size_t)size, "connected to %s, %s, signal %s", name, wifi_address(), quality((int)rssi));
+    } else if (state == TRYING) {
+        snprintf(text, (size_t)size, "trying to connect to %s", name);
+    } else {
+        snprintf(text, (size_t)size, "off");
+    }
+}
+
 static const command_t RADIO_CMDS[] = {
     {"wifi", 0, 0, NO_JOB, cmd_wifi, "wifi [scan|join NAME|on|off|forget]", "Wi-Fi, alone it shows the status"},
     {"web",  0, 0, NO_JOB, cmd_web,  "web on|off",           "web page that controls the LED"},

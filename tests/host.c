@@ -96,6 +96,7 @@ void led_set(bool on) { led = on; blink = 0; }
 void led_blink(int ms) { blink = ms; }
 void led_get(bool *on, int *ms) { *on = led; *ms = blink; }
 float chip_temp(void) { return 23.45f; }
+void pins_status(void) { out("pins       pretend\n"); }
 static void cmd_led(int argc, char **argv) {
     if (argc > 1) led_set(!strcmp(argv[1], "on"));
     out("[led %s]\n", argc > 1 ? argv[1] : blink ? "blinking" : led ? "is on" : "is off");

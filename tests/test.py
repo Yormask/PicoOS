@@ -40,7 +40,7 @@ def t_shell():
         ('echo rm self.sh > self.sh; echo echo still here >> self.sh; sh self.sh; ls self.sh', "still here\nself.sh: no such file or folder"),
         ("format", lambda s: "ALL your files" in s), ("format yes > z", lambda s: "can't be used" in s),
         ("help calc", "calc 2*(3+4)\n  calculator: + - * / % ^ ( )"), ("help", lambda s: "SHELL" in s and "FILES" in s),
-        ("echo " + "w " * 20, "too many words"), ("cd /; rm r.txt", ""), ("df", lambda s: "1024 KB total" in s),
+        ("echo " + "w " * 20, "too many words"), ("cd /; rm r.txt", ""), ("df", lambda s: "1024 KB total" in s), ("status", lambda s: s.startswith("picoos ") and "LED        on" in s and "jobs       none" in s and "KB free" in s),
     ]: check(cmd[:60], t.run(cmd), want)
     check("exit", t.close(), 0)
     t = Term(TMP + "/a")

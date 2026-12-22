@@ -16,6 +16,7 @@ newer picoos.
 ## Try this
 
     help                                show every command
+    status                              everything at a glance
     ls                                  list files
     cat welcome.txt                     read a file
     sh demo.sh                          run a script (flashes the LED)
@@ -56,6 +57,11 @@ iPhone (UART). The first time, the phone and the USB terminal show the same 6-di
 number. Accept it on the phone and type `bt yes` on the USB terminal, within 30
 seconds.
 
+From a Linux PC, pair in your Bluetooth settings the same way, then run:
+
+    sudo pacman -S --needed bluez python-gobject
+    python3 tools/picoterm.py
+
 - The phone's own Bluetooth settings may not list `picoos`. Use the app.
 - Only one device can be connected at a time, and others can't see `picoos` until
   it leaves. `bt` shows if something is connected.
@@ -88,6 +94,7 @@ computer attached. If a boot script misbehaves, connect, press Ctrl+C, then
 - `picoos.uf2`: ready to load on a Pico 2 W
 - `src/`: the source code
 - `littlefs/`: the file system, by the littlefs authors (see `littlefs/LICENSE.md`)
+- `tools/picoterm.py`: Bluetooth terminal for a Linux PC
 - `tests/`: automatic tests
 - `first-programs/`: the earlier ones, `led_on`, `blink` and `picoshell`
 

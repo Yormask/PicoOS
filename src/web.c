@@ -156,6 +156,8 @@ static bool start(void) {
     return true;
 }
 
+bool web_is_on(void) { return listener != NULL; }
+
 void cmd_web(int argc, char **argv) {
     bool on = argc > 1 && !strcmp(argv[1], "on"), off = argc > 1 && !strcmp(argv[1], "off");
     if (!hal_radio()) return;

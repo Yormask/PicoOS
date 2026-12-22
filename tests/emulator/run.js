@@ -78,12 +78,12 @@ await boot([
   ['info', 'RP2040'], ['ls', 'welcome.txt'], ['pin 15', 'held LOW'], ['if 15 0 echo PRESSED', 'PRESSED'],
   ['set 16 1', 'HIGH'], ['toggle 16', 'LOW'], ['get 16', '0'], ['pwm 17 101', 'usage'], ['calc 10/4', '2.5\r'],
   ['echo saved > note.txt; cat welcome.txt demo.sh >> note.txt', ''], ['every 20 toggle 16', 'job 1 started'],
-  ['sleep 100; jobs', 'toggle 16'], ['kill 1', 'stopped'], ['temp > t.txt; cat t.txt', ' C\r'], ['sh demo.sh', 'Done.'],
+  ['status', 'jobs       1 running'], ['sleep 100; jobs', 'toggle 16'], ['kill 1', 'stopped'], ['temp > t.txt; cat t.txt', ' C\r'], ['sh demo.sh', 'Done.'],
   ['echo sh l.sh > l.sh; sh l.sh', 'too many scripts'],
   ['echo "set 14 1; every 100 echo tick >> b.txt" > boot.sh', ''], ['cat boot.sh', 'tick'],
 ]);
 await boot([    // power off, power on
-  ['cat note.txt', 'saved\r\nWelcome'], ['pin 14', 'output HIGH'], ['jobs', 'every 100 ms'], ['sleep 300; cat b.txt', 'tick\r\ntick'],
+  ['cat note.txt', 'saved\r\nWelcome'], ['pin 14', 'output HIGH'], ['status', 'pins       GP14 output HIGH'], ['jobs', 'every 100 ms'], ['sleep 300; cat b.txt', 'tick\r\ntick'],
 ]);
 console.log(failed ? `${failed} failed` : 'all emulator tests passed');
 process.exit(failed ? 1 : 0);

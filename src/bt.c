@@ -267,6 +267,11 @@ static int paired_phones(bool forget) {
     return n;
 }
 
+const char *bt_status(void) {
+    return !working ? "off" : trusted() ? "on, a paired device is connected"
+         : connected() ? "on, a device is connected but not paired" : "on, waiting for a phone or PC";
+}
+
 void cmd_bt(int argc, char **argv) {
     const char *what = argc > 1 ? argv[1] : "";
     if (!hal_radio()) return;

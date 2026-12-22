@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "lfs.h"
 
+#define VERSION "1.2"
 #define LINE_LEN 160
 #define PATH_LEN 128
 #define MAX_ARGS 16
@@ -68,6 +69,7 @@ void led_set(bool on);
 void led_blink(int ms);
 void led_get(bool *on, int *blink_ms);
 float chip_temp(void);
+void pins_status(void);                 // prints the pins that are being driven
 
 #if WIRELESS
 // ---- wifi.c, web.c, bt.c
@@ -77,6 +79,9 @@ void cmd_bt(int argc, char **argv);
 void wifi_start(void);                  // joins the saved network, if there is one
 void wifi_background(void);
 const char *wifi_address(void);         // NULL if not connected
+void wifi_status(char *text, int size); // one line for 'status'
+bool web_is_on(void);
+const char *bt_status(void);
 bool bt_next_command(char *text, int size);     // a command typed on the phone
 void bt_write(const char *s, int len);
 bool bt_stop(void);                     // did the phone ask to stop, or go away?
