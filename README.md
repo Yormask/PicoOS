@@ -1,0 +1,81 @@
+# picoos
+
+A small command line OS for the Raspberry Pi Pico 2 W: files, a text editor,
+scripts and background jobs, plus all the pin commands from picoshell.
+
+## Install
+
+1. In picoshell type `bootsel`, or hold BOOTSEL while plugging in USB.
+2. Copy `picoos.uf2` onto the RP2350 drive.
+3. Wait for the LED to light up, then connect: `picocom /dev/ttyACM0`
+
+To go back, load `picoshell.uf2` the same way. Your files stay when you load a
+newer picoos.
+
+## Try this
+
+    help                                show every command
+    ls                                  list files
+    cat welcome.txt                     read a file
+    sh demo.sh                          run a script (flashes the LED)
+    edit notes.txt                      Ctrl+S saves, Ctrl+X exits
+    every 500 led toggle                blink in the background
+    jobs                                see what is running
+    kill 1                              stop job 1
+    every 5000 temp >> temp.txt         log the temperature every 5 seconds
+
+A button between GP15 and GND that controls the LED:
+
+    pull 15 up
+    every 50 "if 15 0 led on; if 15 1 led off"
+
+## Run something at power-on
+
+Put commands in `/boot.sh`, for example with `edit /boot.sh`. They run without a
+computer attached. If a boot script misbehaves, connect, press Ctrl+C, then
+`kill all` and `rm /boot.sh`.
+
+## Good to know
+
+- The disk is 1 MB. Files survive unplugging, also in the middle of a save:
+  you get the old or the new version, not a broken one.
+- `edit` opens files up to 32 KB, scripts can be up to 16 KB.
+- Flash wears out after very many writes, so log every few seconds, not every
+  few milliseconds.
+- One program runs at a time. Jobs take turns while the shell is waiting, so a
+  job that takes long makes typing feel slow. Ctrl+C stops it.
+- There is no Wi-Fi, clock/date or `*.txt` matching.
+- Never put more than 3.3 V on a pin.
+
+## What is in here
+
+- `picoos.uf2`: ready to load on a Pico 2 W
+- `src/`: the source code
+- `littlefs/`: the file system, by the littlefs authors (see `littlefs/LICENSE.md`)
+- `tests/`: automatic tests
+- `first-programs/`: the earlier ones, `led_on`, `blink` and `picoshell`
+
+## Build it yourself (Arch)
+
+    sudo pacman -S cmake python base-devel arm-none-eabi-gcc arm-none-eabi-newlib
+    git clone -b 2.3.1 --recurse-submodules --shallow-submodules https://github.com/raspberrypi/pico-sdk ../pico-sdk
+    PICO_SDK_PATH=$PWD/../pico-sdk cmake -B build
+    cmake --build build -j
+
+The result is `build/picoos.uf2`.
+
+## Test it
+
+The shell, files and editor on a PC, including power cuts while saving:
+
+    pip install pyte pexpect
+    tests/run.sh
+
+The real firmware on an emulated Pico:
+
+    PICO_SDK_PATH=$PWD/../pico-sdk cmake -B build-pico -DPICO_BOARD=pico
+    cmake --build build-pico -j
+    cd tests/emulator
+    npm install
+    curl -L https://raw.githubusercontent.com/wokwi/rp2040js/main/demo/bootrom.ts | sed 's/: Uint32Array//' > bootrom.js
+    node run.js ../../build-pico
