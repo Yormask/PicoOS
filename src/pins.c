@@ -505,7 +505,7 @@ static void cmd_info(int argc, char **argv) {
     char id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
     int used, total;
     pico_get_unique_board_id_string(id, sizeof id);
-    out("system  picoos 1.1\n");
+    out("system  picoos 1.1.1\n");
     out("board   %s\n", PICO_BOARD);
     out("chip    %s, %lu MHz\n", CHIP, (unsigned long)(clock_get_hz(clk_sys) / 1000000));
     out("memory  %d KB RAM, %d MB flash\n", RAM_KB, PICO_FLASH_SIZE_BYTES / (1024 * 1024));

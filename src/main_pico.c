@@ -2,6 +2,7 @@
 #include <string.h>
 #include "pico/stdlib.h"
 #include "pico/stdio.h"
+#include "pico/rand.h"
 #include "hardware/flash.h"
 #include "hardware/sync.h"
 #include "os.h"
@@ -64,6 +65,7 @@ const struct lfs_config hal_disk = {
 };
 
 uint64_t hal_now_us(void) { return time_us_64(); }
+uint32_t hal_random(void) { return get_rand_32(); }
 
 // The radios need attention all the time, so look after them while waiting for a key.
 int hal_getchar(uint32_t us) {

@@ -19,6 +19,8 @@ static const uint8_t ADVERT[] = {
 static bool ready, working;
 static hci_con_handle_t phone = HCI_CON_HANDLE_INVALID;
 static bool subscribed, greet, busy, stop;
+static bool wants_key;          // the phone tries to use an earlier pairing
+static unsigned long code;      // for the next pairing
 static btstack_packet_callback_registration_t hci_events, sm_events;
 static btstack_timer_source_t patience;
 
@@ -33,7 +35,35 @@ static bool trusted(void) {
     return connected() && gap_authenticated(phone) && gap_encryption_key_size(phone) == 16;
 }
 
+// Every code works for one attempt only, otherwise it could be guessed bit by bit.
+static void new_code(void) {
+    code = hal_random() % 1000000;
+    sm_use_fixed_passkey_in_display_role(code);
+}
+
+static const char *why(uint8_t status, uint8_t reason) {
+    if (status == ERROR_CODE_CONNECTION_TIMEOUT) return "it took longer than 30 seconds";
+    if (status == ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION) return "the phone hung up or cancelled";
+    switch (reason) {
+        case SM_REASON_CONFIRM_VALUE_FAILED: return "the code was not right";
+        case SM_REASON_PASSKEY_ENTRY_FAILED: return "it was cancelled on the phone";
+        case SM_REASON_AUTHENTHICATION_REQUIREMENTS:
+        case SM_REASON_PAIRING_NOT_SUPPORTED: return "the phone can't pair with a code (it needs Bluetooth 4.2)";
+        case SM_REASON_REPEATED_ATTEMPTS: return "the phone wants to wait a bit after too many tries";
+        default: return "the phone and the Pico did not agree";
+    }
+}
+
 // ---------------------------------------------------------------- called by the Bluetooth library
+
+static void out_of_patience(btstack_timer_source_t *t);
+
+static void be_patient(void) {
+    btstack_run_loop_remove_timer(&patience);
+    btstack_run_loop_set_timer(&patience, 120000);
+    btstack_run_loop_set_timer_handler(&patience, out_of_patience);
+    btstack_run_loop_add_timer(&patience);
+}
 
 static void out_of_patience(btstack_timer_source_t *t) {
     (void)t;
@@ -60,21 +90,29 @@ static void on_event(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t s
             break;
         case ATT_EVENT_CONNECTED:
             phone = att_event_connected_get_handle(packet);
-            subscribed = greet = stop = false;
+            subscribed = greet = stop = wants_key = false;
             in_len = out_len = 0;
-            btstack_run_loop_remove_timer(&patience);
-            btstack_run_loop_set_timer(&patience, 60000);
-            btstack_run_loop_set_timer_handler(&patience, out_of_patience);
-            btstack_run_loop_add_timer(&patience);
+            be_patient();
             // No pairing request from us: we refuse the first access, and then phones start
             // pairing by themselves. iPhones don't like it the other way round.
             break;
         case ATT_EVENT_DISCONNECTED:
             if (trusted() || subscribed) notice("Bluetooth: the phone disconnected\n");
+            if (wants_key)
+                notice("Bluetooth: this phone remembers an old pairing. Remove 'picoos' in its\n"
+                       "Bluetooth settings, then connect again with code %06lu\n", code);
             phone = HCI_CON_HANDLE_INVALID;
+            wants_key = false;
             subscribed = greet = false;
             in_len = out_len = 0;
             btstack_run_loop_remove_timer(&patience);
+            break;
+        case HCI_EVENT_LE_META:
+            if (hci_event_le_meta_get_subevent_code(packet) == HCI_SUBEVENT_LE_LONG_TERM_KEY_REQUEST) wants_key = true;
+            break;
+        case HCI_EVENT_ENCRYPTION_CHANGE:
+        case HCI_EVENT_ENCRYPTION_CHANGE_V2:
+            if (packet[2] == ERROR_CODE_SUCCESS) wants_key = false;     // it had the right one
             break;
         case ATT_EVENT_CAN_SEND_NOW:
             send_some();
@@ -83,14 +121,17 @@ static void on_event(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t s
             sm_bonding_decline(sm_event_just_works_request_get_handle(packet));
             break;
         case SM_EVENT_PASSKEY_DISPLAY_NUMBER:
-            notice("Bluetooth: to pair, type %06lu on the phone\n",
+            be_patient();
+            notice("Bluetooth: type %06lu on the phone, within 30 seconds\n",
                    (unsigned long)sm_event_passkey_display_number_get_passkey(packet));
+            new_code();
             break;
         case SM_EVENT_PAIRING_COMPLETE:
             if (sm_event_pairing_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
                 notice("Bluetooth: phone paired\n");
             } else {
-                notice("Bluetooth: pairing failed\n");
+                uint8_t status = sm_event_pairing_complete_get_status(packet), reason = sm_event_pairing_complete_get_reason(packet);
+                notice("Bluetooth: pairing failed, %s (%u/%u).\nTry again with code %06lu\n", why(status, reason), status, reason, code);
                 gap_disconnect(sm_event_pairing_complete_get_handle(packet));
             }
             break;
@@ -195,6 +236,7 @@ static void setup(void) {
     sm_set_io_capabilities(IO_CAPABILITY_DISPLAY_ONLY);
     sm_set_authentication_requirements(SM_AUTHREQ_SECURE_CONNECTION | SM_AUTHREQ_MITM_PROTECTION | SM_AUTHREQ_BONDING);
     sm_set_secure_connections_only_mode(true);
+    new_code();
     att_server_init(profile_data, on_read, on_write);
     hci_events.callback = sm_events.callback = on_event;
     hci_add_event_handler(&hci_events);
@@ -226,13 +268,14 @@ void cmd_bt(int argc, char **argv) {
     setup();
     if (!*what) {
         out("%s, %d paired phone(s)\n", !working ? "off. 'bt on' starts it" : trusted() ? "on, a phone is connected"
-            : "on, waiting for a phone", paired_phones(false));
+            : connected() ? "on, a phone is connected but not paired" : "on, waiting for a phone", paired_phones(false));
+        if (working && at_keyboard()) out("code for a new phone: %06lu\n", code);
     } else if (!strcmp(what, "on")) {
         if (!working) hci_power_control(HCI_POWER_ON);
         uint64_t end = hal_now_us() + 8000000;
         while (!working && hal_now_us() < end && pause_ms(20)) {}
         if (working) say("Bluetooth is on. In a Bluetooth terminal app, connect to 'picoos'.\n"
-                         "The first time, a 6-digit code appears here. Type it on the phone.\n");
+                         "When the phone asks for a code, type %06lu\n", code);
         else { hci_power_control(HCI_POWER_OFF); err("Bluetooth did not start\n"); }
     } else if (!strcmp(what, "off")) {
         say("Bluetooth is off\n");

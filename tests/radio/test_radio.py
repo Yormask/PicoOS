@@ -138,7 +138,7 @@ async def bluetooth(port, link):
     async def reader():
         while alive: await asyncio.to_thread(t.pump, .03); await asyncio.sleep(.01)
     async def usb(s, wait=.5): t.p.send(s); await asyncio.sleep(wait)
-    def code_on_screen(): return [int(x) for x in re.findall(r"type (\d{6}) on the phone", t.raw.decode())]
+    def code_on_screen(): return [int(x) for x in re.findall(r"type (\d{6}) on the phone, within", t.raw.decode())]
     seen = 0
     async def right():
         nonlocal seen
@@ -166,8 +166,8 @@ async def bluetooth(port, link):
     c = Phone(link, "wrong code", wrong, "F0:F1:F2:F3:F4:03"); await c.connect()
     try: await asyncio.wait_for(c.connection.pair(), 6); check("wrong code", "paired", "refused")
     except Exception: pass
-    await asyncio.sleep(.3); check("pairing failed shown", t.text(), lambda s: "pairing failed" in s)
-    await c.bye()
+    await asyncio.sleep(.3); check("pairing failed shown", t.text(), lambda s: "pairing failed, the code was not right (5/4)" in s)
+    check("a code works once", re.findall(r"again with code (\d{6})", t.raw.decode())[-1] != "%06d" % code_on_screen()[-1], True); await c.bye()
     await usb("bt\r"); check("still no phones", t.text(), lambda s: "0 paired phone(s)\n" in s.split("$ bt\n")[-1])
 
     # The owner
@@ -193,6 +193,28 @@ async def bluetooth(port, link):
     t = await asyncio.to_thread(Term, EXE, disk, env={"PICOOS_HCI": port}); alive = True; reading = asyncio.create_task(reader())
     await usb("bt on\r", 2.5); await d.connect(); await d.connection.encrypt(); await d.listen(); check("after restart", await d.say("echo still me\n"), "still me\r\n/$ ")
     await usb("bt forget\r", .6); check("forget", t.text(), lambda s: "Forgot 1 phone" in s); await usb("bt\r"); check("none left", t.text(), lambda s: "0 paired" in s)
+
+    # The phone still remembers, the Pico does not
+    await d.bye(); await d.connect()
+    try: await asyncio.wait_for(d.connection.encrypt(), 5); check("old key", "accepted", "refused")
+    except Exception: pass
+    await d.bye(); await asyncio.sleep(.4); check("old pairing explained", t.text(), lambda s: "remembers an old pairing" in s)
+
+    # The code is on the screen beforehand, works once, and there is time to read it
+    ahead = lambda: re.findall(r"(?:asks for a code, type|new phone:|again with code) (\d{6})", t.raw.decode())[-1]
+    e = Phone(link, "slow", None, "F0:F1:F2:F3:F4:05")
+    async def cancel(): return None
+    e.code = cancel; await e.connect()
+    try: await asyncio.wait_for(e.connection.pair(), 6); check("cancel", "paired", "refused")
+    except Exception: pass
+    await asyncio.sleep(.4); check("cancel explained", t.text(), lambda s: "it was cancelled on the phone" in s or "hung up" in s); await e.bye()
+    async def beforehand(): await asyncio.sleep(4); return int(shown)
+    await usb("bt\r"); shown = ahead(); e.code = beforehand; await e.connect(); await asyncio.wait_for(e.connection.pair(), 30); await e.listen()
+    check("code known beforehand", await e.say("echo yes\n"), "yes\r\n/$ "); check("code hidden from phone", await e.say("bt\n"), lambda s: "code for" not in s); await e.bye()
+
+    # The other way round: the phone has forgotten the Pico
+    seen = len(code_on_screen()); f = Phone(link, "slow, erased", right, "F0:F1:F2:F3:F4:05"); await f.connect(); await asyncio.wait_for(f.connection.pair(), 10); await f.listen()
+    check("paired again", await f.say("echo new\n"), "new\r\n/$ "); await usb("bt\r"); check("still one phone", t.text(), lambda s: "a phone is connected, 1 paired" in s)
     alive = False; await reading; check("exit 2", await asyncio.to_thread(t.close), 0)
 
 async def main():
@@ -201,7 +223,7 @@ async def main():
     chip = Controller("pico", host_source=server.source, host_sink=server.sink, link=link, public_address="C0:00:00:00:00:01")
     for f in ((wifi, port), (bluetooth, port, link)):
         if len(sys.argv) > 2 and sys.argv[2] != f[0].__name__: continue
-        try: await asyncio.wait_for(f[0](*f[1:]), 75)
+        try: await asyncio.wait_for(f[0](*f[1:]), 100)
         except Exception as e:
             import traceback; fails.append(f[0].__name__); traceback.print_exc()
     print("FAILED: " + ", ".join(fails) if fails else "all radio tests passed"); sys.stdout.flush(); os._exit(bool(fails))

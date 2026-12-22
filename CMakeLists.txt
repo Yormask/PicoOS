@@ -11,7 +11,7 @@ add_executable(picoos src/main_pico.c src/shell.c src/files.c src/editor.c src/p
 target_include_directories(picoos PRIVATE src littlefs)
 target_compile_definitions(picoos PRIVATE LFS_NO_DEBUG LFS_NO_WARN LFS_NO_ERROR)
 target_compile_options(picoos PRIVATE -Wall -Wextra)
-target_link_libraries(picoos pico_stdlib pico_unique_id hardware_flash
+target_link_libraries(picoos pico_stdlib pico_rand pico_unique_id hardware_flash
     hardware_adc hardware_i2c hardware_pwm hardware_watchdog)
 if(PICO_CYW43_SUPPORTED)
     target_sources(picoos PRIVATE src/wifi.c src/web.c src/bt.c)
