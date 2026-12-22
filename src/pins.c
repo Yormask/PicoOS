@@ -147,11 +147,11 @@ static bool parse_pin(const char *s, int *gp) {
 // ---------------------------------------------------------------- LED
 
 static int led_blink_ms;
-static bool led_works, led_on;
+static bool led_works, led_on, led_want;
 static uint64_t led_next;
 
 static void led_write(bool on) {
-    led_on = on;
+    led_on = led_want = on;
 #ifdef CYW43_WL_GPIO_LED_PIN
     if (led_works) cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on);
 #else
@@ -169,12 +169,19 @@ static void led_start(void) {
 #endif
 }
 
+// The web page calls these while the Wi-Fi chip is busy, so they only note what
+// is wanted. pins_background() does it.
+void led_set(bool on) { led_blink_ms = 0; led_want = on; }
+void led_blink(int ms) { led_blink_ms = ms; led_next = 0; }
+void led_get(bool *on, int *blink_ms) { *on = led_want; *blink_ms = led_blink_ms; }
+
 // Runs whenever the OS is waiting for something.
-void hal_background(void) {
+void pins_background(void) {
     if (led_blink_ms && time_us_64() >= led_next) {
-        led_write(!led_on);
+        led_want = !led_on;
         led_next = time_us_64() + (uint64_t)led_blink_ms * 1000;
     }
+    if (led_want != led_on) led_write(led_want);
 }
 
 // ---------------------------------------------------------------- commands
@@ -474,19 +481,22 @@ static void cmd_led(int argc, char **argv) {
         led_blink_ms = 0;
         led_write(!led_on);
     } else if (!strcmp(argv[1], "blink") && (argc < 3 || (parse_int(argv[2], &ms) && ms >= 20 && ms <= 10000))) {
-        led_blink_ms = ms;
-        led_next = 0;
+        led_blink(ms);
     } else {
         err("usage: led on|off|toggle|blink [MS]   ms 20-10000\n");
     }
 }
 
-static void cmd_temp(int argc, char **argv) {
-    (void)argc; (void)argv;
+float chip_temp(void) {
     adc_select_input(ADC_TEMPERATURE_CHANNEL_NUM);
     busy_wait_us(50);
     float v = (float)adc_read() * 3.3f / 4096.0f;
-    out("%.1f C%s\n", 27.0f - (v - 0.706f) / 0.001721f,
+    return 27.0f - (v - 0.706f) / 0.001721f;
+}
+
+static void cmd_temp(int argc, char **argv) {
+    (void)argc; (void)argv;
+    out("%.1f C%s\n", (double)chip_temp(),
         redirected() ? "" : " (chip temperature, only roughly accurate)");
 }
 
@@ -495,7 +505,7 @@ static void cmd_info(int argc, char **argv) {
     char id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
     int used, total;
     pico_get_unique_board_id_string(id, sizeof id);
-    out("system  picoos 1.0\n");
+    out("system  picoos 1.1\n");
     out("board   %s\n", PICO_BOARD);
     out("chip    %s, %lu MHz\n", CHIP, (unsigned long)(clock_get_hz(clk_sys) / 1000000));
     out("memory  %d KB RAM, %d MB flash\n", RAM_KB, PICO_FLASH_SIZE_BYTES / (1024 * 1024));
@@ -525,7 +535,7 @@ static const command_t PIN_CMDS[] = {
     {"i2c",     0, 0, 0, cmd_i2c,     "i2c [SDA SCL]",       "find I2C sensors and displays (default 4 5)"},
     {"adc",     0, 0, 0, cmd_adc,     "adc [N]",             "measure voltage on GP26-GP28"},
     {"get",     1, 0, 0, cmd_get,     "get N",               "read a pin, prints 0 or 1"},
-    {"watch",   1, 0, NO_JOB | NO_BOOT, cmd_watch, "watch N...", "show pins changing live"},
+    {"watch",   1, 0, NO_JOB | NO_BOOT | NO_PHONE, cmd_watch, "watch N...", "show pins changing live"},
     {"set",     2, 0, 0, cmd_set,     "set N 0|1",           "drive a pin LOW or HIGH"},
     {"toggle",  1, 0, 0, cmd_toggle,  "toggle N",            "switch a pin to the other level"},
     {"pwm",     2, 0, 0, cmd_pwm,     "pwm N PERCENT [HZ]",  "dim an LED"},
@@ -536,14 +546,16 @@ static const command_t PIN_CMDS[] = {
     {"temp",    0, 0, 0, cmd_temp,    "temp",                "chip temperature"},
     {"info",    0, 0, 0, cmd_info,    "info",                "about this board"},
     {"reboot",  0, 0, NO_JOB | NO_BOOT, cmd_reboot,  "reboot",  "restart the board"},
-    {"bootsel", 0, 0, NO_JOB | NO_BOOT, cmd_bootsel, "bootsel", "load a new program without the button"},
+    {"bootsel", 0, 0, NO_JOB | NO_BOOT | NO_PHONE, cmd_bootsel, "bootsel", "load a new program without the button"},
 };
 const group_t PIN_GROUP = GROUP("PINS AND BOARD", PIN_CMDS);
 
-void pins_start(void) {
+// Returns false if the Wi-Fi chip does not work.
+bool pins_start(void) {
     led_start();
     adc_init();
     adc_set_temp_sensor_enabled(true);
     for (int i = 0; i < NPINS; i++) to_input(PINS[i].gp);
     led_write(true);                    // lit = the OS is running
+    return led_works;
 }

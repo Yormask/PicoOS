@@ -11,6 +11,10 @@
 #include "os.h"
 
 #define BLOCKS 256
+#if WIRELESS
+void radio_poll(void);
+void radio_start(void);
+#endif
 static unsigned char disk[BLOCKS][4096];
 static bool closed;
 static int cut, writes;
@@ -54,7 +58,15 @@ int hal_getchar(uint32_t us) {
     struct pollfd p = {0, POLLIN, 0};
     unsigned char c;
     if (closed) return -1;
+#if WIRELESS
+    uint64_t end = hal_now_us() + us;
+    while (poll(&p, 1, us ? 1 : 0) <= 0) {
+        radio_poll();
+        if (hal_now_us() >= end) return -1;
+    }
+#else
     if (poll(&p, 1, (int)((us + 999) / 1000)) <= 0) return -1;
+#endif
     if (read(0, &c, 1) == 1 && c != CTRL('D')) return c;
     closed = true;
     return -1;
@@ -71,10 +83,24 @@ bool hal_connected(void) {
     if (closed && ++asked > 20) exit(0);    // the OS noticed and is idle
     return !closed;
 }
+bool hal_radio(void) { return true; }
+#if WIRELESS
+void hal_background(void) { radio_poll(); wifi_background(); }
+#else
 void hal_background(void) {}
+#endif
 
-static void cmd_led(int argc, char **argv) { (void)argc; out("[led %s]\n", argv[1]); }
-static const command_t CMDS[] = {{"led", 1, 0, 0, cmd_led, "led on|off", "pretend LED"}};
+static bool led = true;
+static int blink;
+void led_set(bool on) { led = on; blink = 0; }
+void led_blink(int ms) { blink = ms; }
+void led_get(bool *on, int *ms) { *on = led; *ms = blink; }
+float chip_temp(void) { return 23.45f; }
+static void cmd_led(int argc, char **argv) {
+    if (argc > 1) led_set(!strcmp(argv[1], "on"));
+    out("[led %s]\n", argc > 1 ? argv[1] : blink ? "blinking" : led ? "is on" : "is off");
+}
+static const command_t CMDS[] = {{"led", 0, 0, 0, cmd_led, "led on|off", "pretend LED"}};
 const group_t PIN_GROUP = GROUP("PRETEND PINS", CMDS);
 
 static struct termios before;
@@ -91,5 +117,9 @@ int main(void) {
     tcsetattr(0, TCSANOW, &raw);
     atexit(restore);
     fs_start();
+#if WIRELESS
+    radio_start();
+    wifi_start();
+#endif
     os_run();
 }

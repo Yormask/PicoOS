@@ -333,7 +333,7 @@ static void cmd_format(int argc, char **argv) {
 static const command_t FILE_CMDS[] = {
     {"ls",     0, 0, 0, cmd_ls,    "ls [FOLDER]",    "list files"},
     {"cat",    1, 0, 0, cmd_cat,   "cat FILE...",    "show a file"},
-    {"edit",   1, 0, NO_JOB | NO_BOOT, cmd_edit, "edit FILE", "text editor, Ctrl+S saves, Ctrl+X exits"},
+    {"edit",   1, 0, NO_JOB | NO_BOOT | NO_PHONE, cmd_edit, "edit FILE", "text editor, Ctrl+S saves, Ctrl+X exits"},
     {"cp",     2, 0, 0, cmd_cp,    "cp FROM TO",     "copy a file"},
     {"mv",     2, 0, 0, cmd_mv,    "mv FROM TO",     "move or rename"},
     {"rm",     1, 0, 0, cmd_rm,    "rm [-r] NAME...", "delete, -r for folders"},
@@ -342,7 +342,7 @@ static const command_t FILE_CMDS[] = {
     {"pwd",    0, 0, 0, cmd_pwd,   "pwd",            "show the current folder"},
     {"touch",  1, 0, 0, cmd_touch, "touch FILE",     "make an empty file"},
     {"df",     0, 0, 0, cmd_df,    "df",             "disk space"},
-    // Not in jobs: the command they interrupt could have a file open.
-    {"format", 0, 0, NO_JOB | NO_BOOT, cmd_format, "format yes", "erase all files"},
+    // Not in jobs or from a phone: the command they interrupt could have a file open.
+    {"format", 0, 0, NO_JOB | NO_BOOT | NO_PHONE, cmd_format, "format yes", "erase all files"},
 };
 const group_t FILE_GROUP = GROUP("FILES", FILE_CMDS);

@@ -6,13 +6,25 @@
 #include "hardware/sync.h"
 #include "os.h"
 
-void pins_start(void);
+#if WIRELESS
+#include "pico/cyw43_arch.h"
+#endif
+
+bool pins_start(void);
+void pins_background(void);
+static bool radio;
 
 // The disk is 1 MB near the end of flash, far away from the program, so your
 // files survive loading a new .uf2. The very last sector stays unused: loading
-// a .uf2 can overwrite it on RP2350 (chip erratum E10).
+// a .uf2 can overwrite it on RP2350 (chip erratum E10). The two sectors before the
+// disk hold the Bluetooth pairing keys, see PICO_FLASH_BANK_STORAGE_OFFSET.
 #define DISK_SIZE (1024 * 1024)
 #define DISK_START (PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE - DISK_SIZE)
+
+#if WIRELESS
+#include "pico/btstack_flash_bank.h"
+_Static_assert(PICO_FLASH_BANK_STORAGE_OFFSET + PICO_FLASH_BANK_TOTAL_SIZE <= DISK_START, "Bluetooth keys would damage the disk");
+#endif
 
 static uint32_t disk_address(lfs_block_t block, lfs_off_t off) {
     return DISK_START + block * FLASH_SECTOR_SIZE + off;
@@ -52,19 +64,52 @@ const struct lfs_config hal_disk = {
 };
 
 uint64_t hal_now_us(void) { return time_us_64(); }
-int hal_getchar(uint32_t us) { return getchar_timeout_us(us); }
+
+// The radios need attention all the time, so look after them while waiting for a key.
+int hal_getchar(uint32_t us) {
+#if WIRELESS
+    if (radio) {
+        absolute_time_t end = make_timeout_time_us(us);
+        while (true) {
+            cyw43_arch_poll();
+            int c = getchar_timeout_us(0);
+            if (c >= 0 || time_reached(end)) return c >= 0 ? c : -1;
+            absolute_time_t soon = make_timeout_time_us(1000);
+            cyw43_arch_wait_for_work_until(absolute_time_diff_us(soon, end) < 0 ? end : soon);
+        }
+    }
+#endif
+    int c = getchar_timeout_us(us);
+    return c >= 0 ? c : -1;
+}
+
+bool hal_radio(void) {
+    if (!radio) err("The Wi-Fi chip did not start. Unplug the Pico and try again.\n");
+    return radio;
+}
+
+void hal_background(void) {
+#if WIRELESS
+    if (radio) { cyw43_arch_poll(); wifi_background(); }
+#endif
+    pins_background();
+}
 bool hal_connected(void) { return stdio_usb_connected(); }
 void hal_write(const char *s, int len) { stdio_put_string(s, len, false, true); }
 
 static void start(void) {
     fs_start();             // before USB: erasing flash pauses everything else
     stdio_init_all();
-    pins_start();
+    radio = pins_start();
+#if WIRELESS
+    if (radio) wifi_start();
+#endif
     os_run();
 }
 
-// The normal 2-4 KB stack is too small for scripts inside scripts, so use our own.
-static uint32_t stack[4096] __attribute__((aligned(8)));
+// The normal 2-4 KB stack is too small for scripts inside scripts with the radios
+// working in between, so use our own: 32 KB.
+static uint32_t stack[8192] __attribute__((aligned(8)));
 
 // The RP2350 stops the program if the stack goes below a limit, and the boot code
 // may have set one. So move the limit first, then the stack.

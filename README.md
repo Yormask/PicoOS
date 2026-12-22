@@ -1,7 +1,8 @@
 # picoos
 
 A small command line OS for the Raspberry Pi Pico 2 W: files, a text editor,
-scripts and background jobs, plus all the pin commands from picoshell.
+scripts, background jobs, Wi-Fi and Bluetooth, plus all the pin commands from
+picoshell.
 
 ## Install
 
@@ -29,6 +30,36 @@ A button between GP15 and GND that controls the LED:
     pull 15 up
     every 50 "if 15 0 led on; if 15 1 led off"
 
+## Wi-Fi
+
+    wifi scan                           see the networks around you
+    wifi join My Network                asks for the password, shows stars
+    wifi                                status and address
+    web on                              web page that controls the LED
+
+Open the address on a phone or PC on the same Wi-Fi. The Pico joins the network
+by itself from then on. To start the web page at power-on too, add `web on` to
+`/boot.sh`.
+
+- Only 2.4 GHz networks work, the chip has no 5 GHz.
+- The password is saved on the Pico in `/wifi.cfg`, readable by anyone who can
+  use its command line. `wifi forget` deletes it.
+- Everyone on your Wi-Fi can open the web page. It can only switch the LED.
+
+## Bluetooth
+
+    bt on
+
+Then open a Bluetooth terminal app and connect to `picoos`: for example "Serial
+Bluetooth Terminal" on Android (under Bluetooth LE), or "Bluefruit Connect" on an
+iPhone (UART). The first time, the phone asks for a code. It appears on the USB
+terminal.
+
+- Now you can type commands on the phone. `stop` stops a running one.
+- A paired phone can do almost everything the command line can. `bt forget`
+  removes all phones.
+- `bt on` in `/boot.sh` starts it at power-on. Pair the phone once over USB first.
+
 ## Run something at power-on
 
 Put commands in `/boot.sh`, for example with `edit /boot.sh`. They run without a
@@ -44,7 +75,7 @@ computer attached. If a boot script misbehaves, connect, press Ctrl+C, then
   few milliseconds.
 - One program runs at a time. Jobs take turns while the shell is waiting, so a
   job that takes long makes typing feel slow. Ctrl+C stops it.
-- There is no Wi-Fi, clock/date or `*.txt` matching.
+- There is no clock/date or `*.txt` matching.
 - Never put more than 3.3 V on a pin.
 
 ## What is in here
@@ -71,7 +102,12 @@ The shell, files and editor on a PC, including power cuts while saving:
     pip install pyte pexpect
     tests/run.sh
 
-The real firmware on an emulated Pico:
+Wi-Fi, the web page and Bluetooth, with pretend radios and a simulated phone:
+
+    pip install pyte pexpect bumble
+    sudo PICO_SDK_PATH=$PWD/../pico-sdk tests/radio/run.sh
+
+The real firmware on an emulated Pico (without the radios):
 
     PICO_SDK_PATH=$PWD/../pico-sdk cmake -B build-pico -DPICO_BOARD=pico
     cmake --build build-pico -j
@@ -79,3 +115,10 @@ The real firmware on an emulated Pico:
     npm install
     curl -L https://raw.githubusercontent.com/wokwi/rp2040js/main/demo/bootrom.ts | sed 's/: Uint32Array//' > bootrom.js
     node run.js ../../build-pico
+
+## Libraries in picoos.uf2
+
+littlefs (files), lwIP (network), BTstack (Bluetooth), the CYW43 driver and the
+Pico SDK. BTstack and the CYW43 driver have their own licences, which allow use on
+Raspberry Pi chips: see `LICENSE.RP` in the Pico SDK's `pico_btstack` folder and in
+the driver.

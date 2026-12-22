@@ -14,7 +14,14 @@ target_compile_options(picoos PRIVATE -Wall -Wextra)
 target_link_libraries(picoos pico_stdlib pico_unique_id hardware_flash
     hardware_adc hardware_i2c hardware_pwm hardware_watchdog)
 if(PICO_CYW43_SUPPORTED)
-    target_link_libraries(picoos pico_cyw43_arch_none)
+    target_sources(picoos PRIVATE src/wifi.c src/web.c src/bt.c)
+    target_include_directories(picoos PRIVATE src/config)
+    target_compile_definitions(picoos PRIVATE WIRELESS=1 CYW43_HOST_NAME="picoos"
+        # Bluetooth keys go just before the disk. The default place is inside it!
+        PICO_FLASH_BANK_STORAGE_OFFSET=\(PICO_FLASH_SIZE_BYTES-4096-1024*1024-8192\)
+        PICO_FLASH_ASSUME_CORE1_SAFE=1)
+    target_link_libraries(picoos pico_cyw43_arch_lwip_poll pico_btstack_ble pico_btstack_cyw43)
+    pico_btstack_make_gatt_header(picoos PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src/bt.gatt)
 endif()
 pico_enable_stdio_usb(picoos 1)
 pico_enable_stdio_uart(picoos 0)   # keeps GP0 and GP1 free

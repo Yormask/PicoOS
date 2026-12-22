@@ -12,12 +12,17 @@
 #define MAX_DEPTH 8
 #define SCRIPT_MAX 16384
 
-static const group_t *const GROUPS[] = {&SHELL_GROUP, &FILE_GROUP, &PIN_GROUP};
-#define NGROUPS 3
+static const group_t *const GROUPS[] = {&SHELL_GROUP, &FILE_GROUP, &PIN_GROUP,
+#if WIRELESS
+    &RADIO_GROUP,
+#endif
+};
+#define NGROUPS ((int)(sizeof GROUPS / sizeof GROUPS[0]))
 
 bool screen_busy;
 static bool interrupted;        // Ctrl+C was pressed
-static bool in_job, in_boot;
+static enum { KEYBOARD, JOB, PHONE } who;     // who started the running command?
+static bool in_boot;
 static int depth;               // run_line inside run_line: scripts, repeat, if
 
 static struct { bool used; uint32_t ms; uint64_t next; char cmd[LINE_LEN]; } jobs[MAX_JOBS];
@@ -31,7 +36,10 @@ static bool at_prompt, job_printed;
 bool redirected(void) { return redirect != NULL; }
 
 static void screen_write(const char *s, int len) {
-    if (in_job) {
+#if WIRELESS
+    if (who == PHONE) { bt_write(s, len); return; }
+#endif
+    if (who == JOB) {
         if (screen_busy) return;
         if (at_prompt && !job_printed) hal_write("\r\033[K", 4);    // move the prompt out of the way
         job_printed = true;
@@ -62,7 +70,7 @@ void out(const char *fmt, ...) {
 }
 
 void say(const char *fmt, ...) {
-    if (in_job || in_boot || depth > 1) return;
+    if (who == JOB || in_boot || depth > 1) return;
     char buf[320];
     va_list ap;
     va_start(ap, fmt);
@@ -78,6 +86,19 @@ void err(const char *fmt, ...) {
     va_end(ap);
 }
 
+static char notices[320];
+
+void notice(const char *fmt, ...) {
+    size_t n = strlen(notices);
+    if (sizeof notices - n < 120) n = 0;        // nobody is looking: keep the newest
+    va_list ap;
+    va_start(ap, fmt);
+    format(notices + n, (int)(sizeof notices - n), fmt, ap);
+    va_end(ap);
+}
+
+bool at_keyboard(void) { return who == KEYBOARD && !in_boot && hal_connected(); }
+
 int columns(const char *s, int len) {
     int n = 0;
     for (int i = 0; i < len; i++) n += !is_cont(s[i]);
@@ -90,10 +111,17 @@ static char ahead[1024];         // keys typed while a command was busy
 static int ahead_len;
 
 static void run_jobs(void);
+static void refresh(void);
 
 static void background(void) {
     hal_background();
-    if (!in_job) run_jobs();
+    if (who == KEYBOARD) run_jobs();
+    if (*notices && !screen_busy && hal_connected()) {
+        if (at_prompt) hal_write("\r\033[K", 4);
+        hal_write(notices, (int)strlen(notices));
+        notices[0] = 0;
+        if (at_prompt) refresh();
+    }
 }
 
 int key_wait(uint32_t us) {
@@ -121,6 +149,9 @@ static void look_for_ctrl_c(uint32_t us) {
 
 bool stopped(void) {
     look_for_ctrl_c(0);
+#if WIRELESS
+    if (who == PHONE && bt_stop()) interrupted = true;
+#endif
     return interrupted;
 }
 
@@ -265,10 +296,10 @@ static void run_command(char *s) {
     cmd = find_command(argv[0]);
     if (!cmd) { err("%s: command not found. Type 'help'.\n", argv[0]); return; }
     if (argc - 1 < cmd->min_args) { err("usage: %s\n", cmd->usage); return; }
-    if ((in_job && (cmd->flags & NO_JOB)) || (in_boot && (cmd->flags & NO_BOOT))) {
-        err("%s: not allowed in %s\n", argv[0], in_job ? "a background job" : "boot.sh");
-        return;
-    }
+    const char *place = who == JOB && (cmd->flags & NO_JOB) ? "in a background job"
+                      : who == PHONE && (cmd->flags & NO_PHONE) ? "from the phone"
+                      : in_boot && (cmd->flags & NO_BOOT) ? "in boot.sh" : NULL;
+    if (place) { err("%s: not allowed %s\n", argv[0], place); return; }
     if (!file) { cmd->run(argc, argv); return; }
 
     char path[PATH_LEN];
@@ -316,36 +347,46 @@ void run_line(const char *text) {
 
 // ---------------------------------------------------------------- background jobs
 
-static void refresh(void);
+// Runs a line that did not come from the keyboard. It may interrupt a command that
+// is waiting, so that command's state is kept. Returns true if it was stopped.
+static bool run_aside(const char *cmd, int from) {
+    lfs_file_t *old = redirect;
+    int old_error = redirect_error, old_depth = depth;
+    bool old_boot = in_boot, old_interrupted = interrupted && !at_prompt;
+    redirect = NULL;
+    depth = 0;
+    in_boot = false;
+    interrupted = false;
+    who = from;
+    job_printed = false;
+    run_line(cmd);
+    bool was_stopped = interrupted;
+    if (was_stopped && from == JOB) err("^C job stopped\n");
+    who = KEYBOARD;
+    redirect = old;
+    redirect_error = old_error;
+    depth = old_depth;
+    in_boot = old_boot;
+    // Ctrl+C on the keyboard stops everything, 'stop' on the phone only its own command.
+    interrupted = old_interrupted || (was_stopped && from == JOB);
+    if (at_prompt && job_printed) refresh();
+    return was_stopped;
+}
 
 static void run_jobs(void) {
+#if WIRELESS
+    char text[LINE_LEN];
+    if (bt_next_command(text, sizeof text)) {
+        run_aside(text, PHONE);
+        bt_done();
+    }
+#endif
     for (int i = 0; i < MAX_JOBS; i++) {
         uint64_t now = hal_now_us();
         if (!jobs[i].used || now < jobs[i].next) continue;
         jobs[i].next += (uint64_t)jobs[i].ms * 1000;
         if (jobs[i].next <= now) jobs[i].next = now + (uint64_t)jobs[i].ms * 1000;
-
-        // The job may interrupt a command that is waiting, so keep that command's state.
-        lfs_file_t *old = redirect;
-        int old_error = redirect_error, old_depth = depth;
-        bool old_boot = in_boot;
-        redirect = NULL;
-        depth = 0;
-        in_boot = false;
-        in_job = true;
-        job_printed = false;
-        if (at_prompt) interrupted = false;
-        run_line(jobs[i].cmd);
-        if (interrupted && jobs[i].used) {
-            jobs[i].used = false;
-            err("^C job %d stopped\n", i + 1);
-        }
-        in_job = false;
-        redirect = old;
-        redirect_error = old_error;
-        depth = old_depth;
-        in_boot = old_boot;
-        if (at_prompt && job_printed) refresh();
+        if (run_aside(jobs[i].cmd, JOB)) jobs[i].used = false;
     }
 }
 
@@ -688,6 +729,23 @@ static void complete(void) {
         tab_print = true;
         tab_scan(word, command);
         hal_write("\n", 1);
+    }
+}
+
+bool read_secret(const char *question, char *text, int size) {
+    int n = 0;
+    err("%s", question);
+    while (true) {
+        int c = key_read(10000);
+        if (c < 0 && hal_connected()) continue;
+        if (c < 0 || c == CTRL('C')) { interrupted = true; err("\n"); return false; }
+        if (c == '\r' || c == '\n') { text[n] = 0; err("\n"); return true; }
+        if (c == 8 || c == 127) {
+            if (n) { n--; if (!is_cont(text[n])) err("\b \b"); }
+        } else if (c >= 32 && c < 256 && n < size - 1) {
+            text[n++] = (char)c;
+            if (!is_cont((char)c)) err("*");
+        }
     }
 }
 

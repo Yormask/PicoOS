@@ -11,7 +11,8 @@
 #define CTRL(c) ((c) & 0x1f)
 
 // ---- commands. Each file has its own table, shell.c looks through all of them.
-enum { NO_JOB = 1, NO_BOOT = 2 };   // not allowed in 'every' jobs / in boot.sh
+// not allowed in 'every' jobs / in boot.sh / from a phone
+enum { NO_JOB = 1, NO_BOOT = 2, NO_PHONE = 4 };
 
 typedef struct {
     const char *name;
@@ -36,6 +37,9 @@ void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   // confi
 void err(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   // errors, never redirected
 void out_write(const char *s, int len);
 bool redirected(void);                  // is '>' active?
+void notice(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   // from the radios: shown when the screen is free
+bool at_keyboard(void);                 // is this command typed over USB, by a person?
+bool read_secret(const char *prompt, char *text, int size);     // shows stars, false = cancelled
 int key_wait(uint32_t us);              // one byte or -1. Background jobs run while waiting.
 int key_read(uint32_t us);              // like key_wait, but understands arrow keys
 bool pause_ms(uint32_t ms);             // false if Ctrl+C was pressed
@@ -59,6 +63,26 @@ bool fs_usage(int *used_kb, int *total_kb);
 // ---- editor.c
 void cmd_edit(int argc, char **argv);
 
+// ---- pins.c: the LED. The change happens in the next pins_background().
+void led_set(bool on);
+void led_blink(int ms);
+void led_get(bool *on, int *blink_ms);
+float chip_temp(void);
+
+#if WIRELESS
+// ---- wifi.c, web.c, bt.c
+extern const group_t RADIO_GROUP;
+void cmd_web(int argc, char **argv);
+void cmd_bt(int argc, char **argv);
+void wifi_start(void);                  // joins the saved network, if there is one
+void wifi_background(void);
+const char *wifi_address(void);         // NULL if not connected
+bool bt_next_command(char *text, int size);     // a command typed on the phone
+void bt_write(const char *s, int len);
+bool bt_stop(void);                     // did the phone ask to stop, or go away?
+void bt_done(void);                     // the command is finished
+#endif
+
 // ---- the hardware: main_pico.c on the board, tests/host.c on a PC
 extern const struct lfs_config hal_disk;
 uint64_t hal_now_us(void);
@@ -66,3 +90,4 @@ int hal_getchar(uint32_t us);
 void hal_write(const char *s, int len);
 bool hal_connected(void);
 void hal_background(void);
+bool hal_radio(void);           // does the Wi-Fi and Bluetooth chip work? Reports it if not.
