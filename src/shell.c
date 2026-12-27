@@ -8,11 +8,11 @@
 #include "os.h"
 
 #define HISTORY 16
-#define MAX_JOBS 6
+#define MAX_JOBS 10
 #define MAX_DEPTH 8
 #define SCRIPT_MAX 16384
 
-static const group_t *const GROUPS[] = {&SHELL_GROUP, &FILE_GROUP, &PIN_GROUP,
+static const group_t *const GROUPS[] = {&SHELL_GROUP, &CLOCK_GROUP, &FILE_GROUP, &PIN_GROUP,
 #if WIRELESS
     &RADIO_GROUP,
 #endif
@@ -25,7 +25,15 @@ static enum { KEYBOARD, JOB, PHONE } who;     // who started the running command
 static bool in_boot;
 static int depth;               // run_line inside run_line: scripts, repeat, if
 
-static struct { bool used; uint32_t ms; uint64_t next; char cmd[LINE_LEN]; } jobs[MAX_JOBS];
+static struct {
+    bool used;
+    enum { EVERY, DAILY, ONCE } kind;
+    uint32_t ms;                // EVERY: how often
+    uint64_t next;
+    int minute;                 // DAILY and ONCE: minutes after midnight
+    int64_t seen, done;         // local time of the last look, and of the last run
+    char cmd[LINE_LEN];
+} jobs[MAX_JOBS];
 
 // ---------------------------------------------------------------- output
 
@@ -373,6 +381,21 @@ static bool run_aside(const char *cmd, int from) {
     return was_stopped;
 }
 
+// Has the time of a DAILY or ONCE job just passed? Works on wall clock time, so it also
+// does the right thing when summer time starts (a skipped time runs right after the
+// jump) and ends (a time that comes twice runs once).
+static bool is_due(int i) {
+    if (!clock_is_set()) return false;
+    int64_t now = clock_local(), before = jobs[i].seen;
+    jobs[i].seen = now;
+    int64_t due = now - now % 86400 + jobs[i].minute * 60;
+    if (due > now) due -= 86400;
+    // Not after the clock was set by hours, only if we really got here.
+    if (!before || before >= due || now - before > 7200 || due == jobs[i].done) return false;
+    jobs[i].done = due;
+    return true;
+}
+
 static void run_jobs(void) {
 #if WIRELESS
     char text[LINE_LEN];
@@ -383,11 +406,28 @@ static void run_jobs(void) {
 #endif
     for (int i = 0; i < MAX_JOBS; i++) {
         uint64_t now = hal_now_us();
-        if (!jobs[i].used || now < jobs[i].next) continue;
-        jobs[i].next += (uint64_t)jobs[i].ms * 1000;
-        if (jobs[i].next <= now) jobs[i].next = now + (uint64_t)jobs[i].ms * 1000;
+        if (!jobs[i].used) continue;
+        if (jobs[i].kind == EVERY) {
+            if (now < jobs[i].next) continue;
+            jobs[i].next += (uint64_t)jobs[i].ms * 1000;
+            if (jobs[i].next <= now) jobs[i].next = now + (uint64_t)jobs[i].ms * 1000;
+        } else if (!is_due(i)) {
+            continue;
+        }
+        if (jobs[i].kind == ONCE) jobs[i].used = false;
         if (run_aside(jobs[i].cmd, JOB)) jobs[i].used = false;
     }
+}
+
+static int new_job(const char *cmd) {
+    for (int i = 0; i < MAX_JOBS; i++) {
+        if (jobs[i].used) continue;
+        jobs[i].used = true;
+        snprintf(jobs[i].cmd, sizeof jobs[i].cmd, "%s", cmd);
+        return i;
+    }
+    err("%d jobs is the maximum. 'kill' one first.\n", MAX_JOBS);
+    return -1;
 }
 
 static void cmd_every(int argc, char **argv) {
@@ -396,16 +436,32 @@ static void cmd_every(int argc, char **argv) {
         err("usage: every MS COMMAND   at least 10 ms\n");
         return;
     }
-    for (int i = 0; i < MAX_JOBS; i++) {
-        if (jobs[i].used) continue;
-        jobs[i].used = true;
-        jobs[i].ms = (uint32_t)ms;
-        jobs[i].next = hal_now_us();
-        snprintf(jobs[i].cmd, sizeof jobs[i].cmd, "%s", argv[2]);
-        say("job %d started. 'kill %d' stops it.\n", i + 1, i + 1);
+    int i = new_job(argv[2]);
+    if (i < 0) return;
+    jobs[i].kind = EVERY;
+    jobs[i].ms = (uint32_t)ms;
+    jobs[i].next = hal_now_us();
+    say("job %d started. 'kill %d' stops it.\n", i + 1, i + 1);
+}
+
+// at 18:00 led on, daily 18:00 led on
+static void cmd_at(int argc, char **argv) {
+    int h, m;
+    char extra;
+    bool daily = !strcmp(argv[0], "daily");
+    if (argc < 3 || sscanf(argv[1], "%d:%d%c", &h, &m, &extra) != 2 || h < 0 || h > 23 || m < 0 || m > 59) {
+        err("usage: %s HH:MM COMMAND   for example: %s 18:00 led on\n", argv[0], argv[0]);
         return;
     }
-    err("%d jobs is the maximum. 'kill' one first.\n", MAX_JOBS);
+    int i = new_job(argv[2]);
+    if (i < 0) return;
+    jobs[i].kind = daily ? DAILY : ONCE;
+    jobs[i].minute = h * 60 + m;
+    jobs[i].seen = clock_is_set() ? clock_local() : 0;
+    jobs[i].done = 0;
+    if (!clock_is_set()) say("job %d waits until the clock is set, see 'date'\n", i + 1);
+    else say("job %d runs %s at %02d:%02d\n", i + 1, daily ? "every day"
+             : jobs[i].seen % 86400 < jobs[i].minute * 60 ? "today" : "tomorrow", h, m);
 }
 
 static void cmd_jobs(int argc, char **argv) {
@@ -413,7 +469,8 @@ static void cmd_jobs(int argc, char **argv) {
     int n = 0;
     for (int i = 0; i < MAX_JOBS; i++) {
         if (!jobs[i].used) continue;
-        out("%d  every %lu ms  %s\n", i + 1, (unsigned long)jobs[i].ms, jobs[i].cmd);
+        if (jobs[i].kind == EVERY) out("%d  every %lu ms  %s\n", i + 1, (unsigned long)jobs[i].ms, jobs[i].cmd);
+        else out("%d  %s %02d:%02d  %s\n", i + 1, jobs[i].kind == DAILY ? "daily" : "at", jobs[i].minute / 60, jobs[i].minute % 60, jobs[i].cmd);
         n++;
     }
     if (!n) out("No background jobs. Try: every 500 led toggle\n");
@@ -604,6 +661,9 @@ static void cmd_status(int argc, char **argv) {
     for (int i = 0; i < MAX_JOBS; i++) running += jobs[i].used;
     led_get(&led, &blink);
     out("picoos     %s, up %luh %lum %lus\n", VERSION, s / 3600, s / 60 % 60, s % 60);
+    char text[120];
+    clock_text(text, sizeof text);
+    out("clock      %s\n", text);
     out("chip       %.1f C\n", (double)chip_temp());
     out("LED        %s\n", blink ? "blinking" : led ? "on" : "off");
     pins_status();
@@ -612,7 +672,6 @@ static void cmd_status(int argc, char **argv) {
     if (running) out("jobs       %d running, 'jobs' lists them\n", running);
     else out("jobs       none\n");
 #if WIRELESS
-    char text[120];
     wifi_status(text, sizeof text);
     out("Wi-Fi      %s\n", text);
     out("web page   %s%s\n", web_is_on() ? "on" : "off", web_is_on() && !wifi_address() ? ", but Wi-Fi is not connected" : "");
@@ -633,6 +692,8 @@ static const command_t SHELL_CMDS[] = {
     {"repeat", 2, 1, 0,      cmd_repeat, "repeat N COMMAND", "run it N times, 0 = until Ctrl+C"},
     {"sleep",  1, 0, 0,      cmd_sleep,  "sleep MS",         "wait, 1000 is one second"},
     {"every",  2, 1, NO_JOB, cmd_every,  "every MS COMMAND", "keep running it in the background"},
+    {"at",     2, 1, NO_JOB, cmd_at,     "at HH:MM COMMAND", "run it once at that time"},
+    {"daily",  2, 1, NO_JOB, cmd_at,     "daily HH:MM COMMAND", "run it every day at that time"},
     {"jobs",   0, 0, 0,      cmd_jobs,   "jobs",             "list background jobs"},
     {"kill",   1, 0, 0,      cmd_kill,   "kill N|all",       "stop a background job"},
     {"status", 0, 0, 0,      cmd_status, "status",           "everything at a glance"},
@@ -829,6 +890,7 @@ static bool read_line(void) {
 void os_run(void) {
     char boot[] = "sh /boot.sh";
     struct lfs_info info;
+    clock_start();
     if (fs_ready && lfs_stat(&lfs, "/boot.sh", &info) == 0) {
         in_boot = true;
         run_line(boot);

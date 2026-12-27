@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "lfs.h"
 
-#define VERSION "1.2"
+#define VERSION "1.3"
 #define LINE_LEN 160
 #define PATH_LEN 128
 #define MAX_ARGS 16
@@ -25,7 +25,7 @@ typedef struct {
 } command_t;
 
 typedef struct { const char *title; const command_t *cmds; int count; } group_t;
-extern const group_t SHELL_GROUP, FILE_GROUP, PIN_GROUP;
+extern const group_t SHELL_GROUP, CLOCK_GROUP, FILE_GROUP, PIN_GROUP;
 #define GROUP(title, table) { title, table, (int)(sizeof table / sizeof table[0]) }
 
 // ---- shell.c
@@ -60,6 +60,16 @@ bool fs_path(const char *name, char *full);         // makes an absolute path, r
 char *fs_load(const char *path, int max, int *len); // malloc'd and 0-terminated, NULL on error
 bool fs_save(const char *path, const char *data, int len);
 bool fs_usage(int *used_kb, int *total_kb);
+
+// ---- clock.c
+bool clock_is_set(void);
+void clock_set(uint32_t seconds, uint32_t us);      // seconds since 1970, UTC
+void clock_get(uint32_t *seconds, uint32_t *us);
+int64_t clock_local(void);                          // the same, on the clock on your wall
+int64_t clock_to_local(const char *rule, int64_t utc);
+const char *clock_zone_name(int i), *clock_zone_rule(int i);    // for the tests
+void clock_text(char *text, int size);
+void clock_start(void);                             // reads the saved time zone
 
 // ---- editor.c
 void cmd_edit(int argc, char **argv);

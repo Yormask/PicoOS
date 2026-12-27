@@ -30,6 +30,26 @@ def ask(method, path, headers={}, raw=None):
     c = http.client.HTTPConnection(IP, 80, timeout=5); c.request(method, path, headers=headers)
     r = c.getresponse(); return r.status, r.read().decode()
 
+class Internet:
+    """A name server that knows only pool.ntp.org, and a time server."""
+    def __init__(self): self.now = 1830297599.5; self.asked = []; self.reply = True; self.socks = {}
+    def start(self):
+        import threading
+        for port, answer in ((53, self.dns), (123, self.ntp)):
+            s = self.socks[port] = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", port))
+            threading.Thread(target=self.serve, args=(s, answer), daemon=True).start()
+    def serve(self, s, answer):
+        while True:
+            q, who = s.recvfrom(2000); a = answer(q)
+            if a and self.reply: s.sendto(a, who)
+    def dns(self, q):
+        end = q.index(b"\0", 12) + 5; self.asked.append(q[12:end - 5])
+        return q[:2] + bytes([0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]) + q[12:end] + bytes([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 168, 77, 1])
+    def ntp(self, q):
+        import struct
+        t = self.now + 2208988800; stamp = struct.pack("!II", int(t), int(t % 1 * 2**32))
+        return bytes([0x24, 2, 6, 0xec]) + bytes(8) + b"TEST" + stamp + q[40:48] + stamp + stamp
+
 async def served(t, f, *a, **k):
     """Runs a blocking network call while the terminal keeps being read."""
     job = asyncio.create_task(asyncio.to_thread(f, *a, **k))
@@ -37,7 +57,7 @@ async def served(t, f, *a, **k):
     return job.result()
 
 async def wifi(port):
-    disk = TMP + "/w"
+    disk = TMP + "/w"; net = Internet(); net.start()
     t = await asyncio.to_thread(Term, EXE, disk, env={"PICOOS_HCI": port})
     run = lambda *a: asyncio.to_thread(t.run, *a)
     keys = lambda *a: asyncio.to_thread(t.keys, *a)
@@ -55,13 +75,16 @@ async def wifi(port):
     check("WPA3, name with space", t.text(), lambda s: "connected to New House, address 192.168.77.2" in s)
     await keys("wifi join Home\r", .3); await keys("secret123\r", .8)
     check("joined", await run("wifi"), "connected to Home\naddress 192.168.77.2\nsignal  strong (-48 dBm)")
+    check("internet time", await run("date"), lambda s: "Friday 2027-12-31 23:59:59  UTC" in s or "Saturday 2028-01-01 00:00:0" in s); check("asked for", net.asked[:1], [b"\x04pool\x03ntp\x03org"])
+    check("my time", await run("date zone tokyo"), lambda s: "Saturday 2028-01-01 0" in s and "Asia/Tokyo" in s)
     check("status", await run("status"), lambda s: "Wi-Fi      connected to Home, 192.168.77.2, signal strong" in s and "web page   off" in s and "Bluetooth  off" in s)
     check("not in history", await run("cat wifi.cfg"), "Home\nsecret123")
-    await keys("\033[A\033[A\033[A\033[A"); check("history", t.text(), lambda s: s.rstrip().endswith("wifi join Home")); await keys("\x15")
-    os.kill(t.p.pid, signal.SIGUSR1); await keys("echo typ", .4)
+    await keys("\033[A" * 6); check("history", t.text(), lambda s: s.rstrip().endswith("wifi join Home")); await keys("\x15")
+    net.now += 86400 * 31; os.kill(t.p.pid, signal.SIGUSR1); await keys("echo typ", .4)
     check("connection lost", t.text(), lambda s: "lost Home" in s and s.rstrip().endswith("$ echo typ")); await keys("ed\r", 2.8)
     check("reconnected", await run("wifi"), lambda s: s.startswith("connected to Home"))
 
+    check("asked again after reconnecting", await run("date"), lambda s: "2028-02-01 0" in s)
     check("web on", await run("web on"), lambda s: "http://192.168.77.2" in s)
     st, page = await served(t, ask, "GET", "/"); check("page", (st, "Pico LED" in page, page.endswith("</html>")), (200, True, True))
     st, s = await served(t, ask, "GET", "/state"); check("state", (st, json.loads(s)["led"], json.loads(s)["temp"]), (200, True, 23.5) if json.loads(s)["temp"] == 23.5 else (200, True, 23.4))

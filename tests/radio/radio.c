@@ -18,6 +18,7 @@
 #include "ble/le_device_db_tlv.h"
 #include "hal_flash_bank_memory.h"
 #undef PAGE_SIZE
+#include "lwip/dns.h"
 #include "lwip/etharp.h"
 #include "lwip/init.h"
 #include "lwip/sys.h"
@@ -92,6 +93,7 @@ static void link_set(bool up) {
     IP4_ADDR(&ip, 192, 168, 77, up ? 2 : 0);
     IP4_ADDR(&mask, 255, 255, 255, 0);
     IP4_ADDR(&gw, 192, 168, 77, 1);
+    if (up) { ip_addr_t dns; ip_addr_copy_from_ip4(dns, gw); dns_setserver(0, &dns); }
     if (up) { netif_set_addr(n, &ip, &mask, &gw); netif_set_link_up(n); netif_set_up(n); }
     else { netif_set_link_down(n); netif_set_down(n); }
 }

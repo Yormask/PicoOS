@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "pico/cyw43_arch.h"
+#include "lwip/apps/sntp.h"
 #include "os.h"
 
 #define SAVED "/wifi.cfg"       // two lines: name and password
@@ -51,6 +52,11 @@ void wifi_background(void) {
         if (state != CONNECTED) {
             state = CONNECTED;
             notice("Wi-Fi: connected to %s, address %s\n", name, wifi_address());
+            // Ask an internet clock now, and then every hour. The answer goes to clock_set().
+            sntp_stop();
+            sntp_setoperatingmode(SNTP_OPMODE_POLL);
+            sntp_setservername(0, "pool.ntp.org");
+            sntp_init();
         }
         return;
     }

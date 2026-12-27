@@ -106,7 +106,15 @@ const group_t PIN_GROUP = GROUP("PRETEND PINS", CMDS);
 
 static struct termios before;
 static void restore(void) { store(); tcsetattr(0, TCSANOW, &before); }
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--zones")) {      // "3 1800000000" -> local time in zone 3
+        int i;
+        long long utc;
+        for (i = 0; clock_zone_name(i); i++) puts(clock_zone_name(i));
+        puts("");
+        while (scanf("%d %lld", &i, &utc) == 2) printf("%lld\n", (long long)clock_to_local(clock_zone_rule(i), utc));
+        return 0;
+    }
     const char *name = getenv("PICOOS_DISK"), *n = getenv("PICOOS_CUT");
     memset(disk, 0xff, sizeof disk);
     FILE *f = name ? fopen(name, "rb") : NULL;

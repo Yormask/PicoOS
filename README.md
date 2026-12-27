@@ -47,6 +47,22 @@ by itself from then on. To start the web page at power-on too, add `web on` to
   use its command line. `wifi forget` deletes it.
 - Everyone on your Wi-Fi can open the web page. It can only switch the LED.
 
+## Clock
+
+With Wi-Fi connected, the Pico gets the time from the internet (pool.ntp.org), right
+after connecting and then every hour.
+
+    date zone London                    choose your city, once
+    date                                date and time
+    at 18:00 led on                     run something once at that time
+    daily 23:00 led off                 run something every day
+    every 60000 stamp temp >> temp.txt  log the temperature with the time in front
+
+- Summer time is automatic. If a country changes its rules, picoos needs an update.
+- Jobs are gone after a restart. Put the ones you want to keep in `/boot.sh`.
+- The Pico has no battery for its clock, so without Wi-Fi it doesn't know the time
+  after a start. `date set 2026-12-31 18:00` sets it by hand.
+
 ## Bluetooth
 
     bt on
@@ -86,7 +102,7 @@ computer attached. If a boot script misbehaves, connect, press Ctrl+C, then
   few milliseconds.
 - One program runs at a time. Jobs take turns while the shell is waiting, so a
   job that takes long makes typing feel slow. Ctrl+C stops it.
-- There is no clock/date or `*.txt` matching.
+- There is no `*.txt` matching.
 - Never put more than 3.3 V on a pin.
 
 ## What is in here
@@ -95,6 +111,7 @@ computer attached. If a boot script misbehaves, connect, press Ctrl+C, then
 - `src/`: the source code
 - `littlefs/`: the file system, by the littlefs authors (see `littlefs/LICENSE.md`)
 - `tools/picoterm.py`: Bluetooth terminal for a Linux PC
+- `tools/make_zones.py`: updates the time zones
 - `tests/`: automatic tests
 - `first-programs/`: the earlier ones, `led_on`, `blink` and `picoshell`
 
@@ -111,7 +128,7 @@ The result is `build/picoos.uf2`.
 
 The shell, files and editor on a PC, including power cuts while saving:
 
-    pip install pyte pexpect
+    pip install pyte pexpect tzdata
     tests/run.sh
 
 Wi-Fi, the web page and Bluetooth, with pretend radios and a simulated phone:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Types into the PC build of picoos and checks what appears on the screen.
-usage: test.py PATH_TO_PC_BUILD      (needs: pip install pyte pexpect)"""
+usage: test.py PATH_TO_PC_BUILD      (needs: pip install pyte pexpect tzdata)"""
 import os, sys, tempfile, time, threading, subprocess
 import term
 from term import check, fails
@@ -82,7 +82,7 @@ def t_jobs():
     t.run("every 50 repeat 0 sleep 10", .3); t.keys("\x03", .3); check("stuck job", t.run("jobs"), lambda s: "No background" in s)
     t.run("every 50 echo j >> k.txt"); t.run("sleep 300 > s.txt; cat k.txt > copy.txt", .6); t.run("kill all")
     check("job during redirect", t.run("cat s.txt"), ""); check("job rm open file", t.run("every 50 rm m.txt; sleep 200 > m.txt; kill all; echo fine", .5), lambda s: s.endswith("fine"))
-    for i in range(6): t.run("every 90000 sleep 1")
+    for i in range(10): t.run("every 90000 sleep 1", .05)
     check("max jobs", t.run("every 90000 sleep 1"), lambda s: "maximum" in s); t.run("kill all")
     t.run("every 20 echo MESS"); t.keys("edit e.txt\r", .6); check("job silent in editor", t.text(), lambda s: "MESS" not in s and "~" in s)
     t.keys("\x18", .2); check("exit", t.close(), 0)
@@ -146,11 +146,56 @@ def t_damaged():
     check("ls", t.run("ls"), lambda s: "isn't working" in s); t.keys("cat x\t\r"); check("echo", t.run("echo hi"), "hi")
     check("format", t.run("format yes; ls"), lambda s: "welcome.txt" in s); check("exit", t.close(), 0)
 
+def t_zones():
+    """Every city, around every clock change until 2037, against Python's own time zones."""
+    import zoneinfo, datetime
+    zoneinfo.reset_tzpath(to=[])            # use the tzdata package, not the PC's files
+    names = subprocess.run([EXE, "--zones"], input=b"", capture_output=True).stdout.decode().split()
+    asks, wants = [], []
+    for i, n in enumerate(names):
+        z = zoneinfo.ZoneInfo(n)
+        local = lambda t: t + int(datetime.datetime.fromtimestamp(t, z).utcoffset().total_seconds())
+        for t in range(int(time.time()), 2114380800, 86400 * 3 + 3600 * 5):
+            a, b = t, t + 86400 * 3 + 3600 * 5
+            asks.append((i, a)); wants.append(local(a))
+            if local(a) - a != local(b) - b:    # find the second of the change
+                while b - a > 1:
+                    m = (a + b) // 2
+                    if local(m) - m == local(t) - t: a = m
+                    else: b = m
+                for x in (a, b): asks.append((i, x)); wants.append(local(x))
+    got = subprocess.run([EXE, "--zones"], input="\n".join(f"{i} {t}" for i, t in asks).encode(), capture_output=True).stdout.decode().split("\n\n")[1].split()
+    bad = [(names[i], t, w, g) for (i, t), w, g in zip(asks, wants, got) if w != int(g)]
+    check("time zones", (len(names) > 400, len(got) == len(wants), bad[:5]), (True, True, [])); print(f"time zones: {len(names)} cities, {len(asks)} moments")
+
+def t_clock():
+    t = Term(TMP + "/clock"); day = lambda cmd, want: check(cmd, t.run(cmd), want)
+    day("date", lambda s: "not set yet" in s); day("stamp echo hi", lambda s: s.endswith("s after start  hi")); day("status", lambda s: "clock      not set" in s)
+    day("daily 18:00 echo x", "job 1 waits until the clock is set, see 'date'"); t.run("kill all")
+    day("date set 2028-02-29 12:34:56", lambda s: s.startswith("Tuesday 2028-02-29 12:34:5") and "UTC" in s)
+    for bad in ("2027-02-29 12:00", "2027-13-01 12:00", "2027-01-01 24:00", "2027-01-01 12", "x y", "2027-01-01", "2027-01-01 12:00:61"): day("date set " + bad, lambda s: s.startswith("usage"))
+    day("date zone", lambda s: "no city chosen" in s); day("date zone new york", lambda s: "America/New_York" in s and " 07:3" in s); day("date zone Europe/Prague", lambda s: " 13:3" in s)
+    day("date zone argentina", lambda s: "Which one?" in s and "Buenos_Aires" in s); day("date zone Atlantis", lambda s: "I don't know Atlantis" in s); day("date zone a", lambda s: "more" in s); day("date zone", "Europe/Prague")
+    day("date set 2026-12-31 23:59:59", lambda s: "Thursday 2026-12-31 23:59:59" in s); t.pump(1.2); day("date", lambda s: "Friday 2027-01-01 00:00:0" in s)
+    day("stamp echo a  b >> s.txt; cat s.txt", lambda s: s.startswith("2027-01-01 00:00:0") and s.endswith("  a b"))
+    # jobs: once, every day, over midnight
+    t.run("date set 2027-05-05 17:59:58"); day("at 18:00 echo ONCE >> o.txt", "job 1 runs today at 18:00"); day("daily 18:00 stamp echo DAY >> d.txt", "job 2 runs every day at 18:00"); day("at 7:05 echo late", "job 3 runs tomorrow at 07:05")
+    day("jobs", "1  at 18:00  echo ONCE >> o.txt\n2  daily 18:00  stamp echo DAY >> d.txt\n3  at 07:05  echo late"); t.pump(2.3)
+    day("jobs", lambda s: s.startswith("2  daily")); t.run("date set 2027-05-06 17:59:59"); t.pump(1.5); t.run("date set 2027-05-06 17:59:59"); t.pump(1.5)
+    day("cat o.txt d.txt", lambda s: s.count("ONCE") == 1 and s.count("DAY") == 2 and "2027-05-06 18:00:0" in s)
+    t.run("kill all"); t.run("daily 0:00 echo MIDNIGHT >> m.txt; date set 2027-05-06 23:59:59"); t.pump(1.6); day("cat m.txt", "MIDNIGHT")
+    t.run("kill all"); t.run("daily 12:00 echo JUMP >> j.txt; date set 2027-06-01 20:00"); t.pump(.3); day("cat j.txt", lambda s: "no such" in s)     # the clock was set past it
+    # summer time starts: 02:30 does not exist. It ends: 02:30 comes twice
+    t.run("kill all"); t.run("daily 2:30 stamp echo DST >> dst.txt; date set 2027-03-28 01:59:59"); t.pump(1.5); day("cat dst.txt", lambda s: s.count("DST") == 1 and "2027-03-28 03:00:0" in s)
+    for bad in ("at 25:00 echo", "at 12 echo x", "daily 12:60 echo x", "at 12:00x echo x"): day(bad, lambda s: s.startswith("usage"))
+    t.run("kill all"); check("exit", t.close(), 0)
+    t = Term(TMP + "/clock"); t.run("date set 2027-07-01 12:00"); check("zone saved", t.run("date"), lambda s: "Europe/Prague" in s); t.close()
+
 threads = []
 def guard(f):
     try: f()
     except Exception as e: fails.append(f.__name__); print("CRASH", f.__name__, repr(e)[:3000])
-for f in [t_shell, t_keys, t_jobs, t_editor, t_full, t_power, t_damaged]:
+for f in [t_shell, t_keys, t_jobs, t_editor, t_full, t_power, t_damaged, t_zones, t_clock]:
     threads.append(threading.Thread(target=guard, args=(f,))); threads[-1].start()
 for x in threads: x.join()
 print("FAILED:" if fails else "all tests passed", *fails)
